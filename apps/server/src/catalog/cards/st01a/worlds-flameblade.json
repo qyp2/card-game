@@ -1,0 +1,127 @@
+{
+  "schemaVersion": 1,
+  "id": "worlds-flameblade",
+  "name": "諸界烈刃",
+  "manaCost": "{2}",
+  "colors": [
+    "red"
+  ],
+  "cardTypes": [
+    "Artifact"
+  ],
+  "subTypes": [
+    "Equipment"
+  ],
+  "rulesText": "裝備：在自己的主要階段，可以免費裝備或轉移至自己的僕從。裝備僕從獲得+2攻擊力。裝備僕從攻擊時，抽一張牌，然後對對手一個僕從造成2點傷害。",
+  "attachmentRequirements": {
+    "type": "permanent",
+    "controller": "self",
+    "cardTypes": [
+      "Creature"
+    ],
+    "required": true,
+    "minTargets": 1,
+    "maxTargets": 1
+  },
+  "abilities": [
+    {
+      "id": "attach",
+      "type": "activated",
+      "cost": {},
+      "castSpeed": "sorcery",
+      "effect": {
+        "family": "attachments",
+        "operation": "attach",
+        "targeting": {
+          "type": "permanent",
+          "controller": "self",
+          "cardTypes": [
+            "Creature"
+          ],
+          "required": true,
+          "minTargets": 1,
+          "maxTargets": 1
+        }
+      }
+    },
+    {
+      "id": "equipped-creature",
+      "type": "static",
+      "rules": [
+        {
+          "id": "equipped-creature-1",
+          "group": "effect",
+          "family": "characteristics",
+          "scope": {
+            "attachedToSource": true
+          },
+          "operation": {
+            "type": "STAT_DELTA",
+            "power": 2
+          }
+        },
+        {
+          "id": "equipped-creature-2",
+          "group": "effect",
+          "family": "characteristics",
+          "scope": {
+            "attachedToSource": true
+          },
+          "operation": {
+            "type": "ABILITY",
+            "add": [
+              {
+                "id": "flameblade-attack",
+                "type": "triggered",
+                "castSpeed": "instant",
+                "triggerCondition": "ON_ATTACK",
+                "effects": [
+                  {
+                    "family": "cards",
+                    "operation": "draw",
+                    "tags": [],
+                    "params": {
+                      "amount": 1
+                    },
+                    "targeting": {
+                      "type": "self",
+                      "required": false
+                    }
+                  },
+                  {
+                    "family": "characteristics",
+                    "operation": "adjust_stats_and_damage",
+                    "params": {
+                      "damage": 2
+                    },
+                    "tags": [
+                      "damage"
+                    ],
+                    "targeting": {
+                      "type": "permanent",
+                      "controller": "opponent",
+                      "cardTypes": [
+                        "Creature"
+                      ],
+                      "required": true,
+                      "minTargets": 1,
+                      "maxTargets": 1
+                    }
+                  }
+                ],
+                "trigger": {
+                  "listener": {
+                    "kind": "watcher",
+                    "activeZones": [
+                      "battlefield"
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

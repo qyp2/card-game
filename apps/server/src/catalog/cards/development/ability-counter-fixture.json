@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "id": "ability-counter-fixture",
+  "name": "Ability Counter",
+  "manaCost": "{U}",
+  "cardTypes": [
+    "Spell"
+  ],
+  "rulesText": "Counter target activated or triggered ability.",
+  "castRequirements": {
+    "speed": "instant",
+    "allowedZones": [
+      "hand"
+    ]
+  },
+  "onCastEffects": [
+    {
+      "family": "stack",
+      "operation": "counter",
+      "params": {},
+      "targeting": {
+        "type": "stack",
+        "stackTypes": [
+          "activated",
+          "triggered"
+        ],
+        "required": true,
+        "minTargets": 1,
+        "maxTargets": 1
+      }
+    }
+  ]
+}

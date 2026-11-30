@@ -1,0 +1,59 @@
+{
+  "schemaVersion": 1,
+  "id": "phantom-sea-tassa",
+  "name": "幻海人 塔薩",
+  "manaCost": "{1}{U}",
+  "cardTypes": [
+    "Creature"
+  ],
+  "subTypes": [
+    "蒼巨人"
+  ],
+  "colors": [
+    "blue"
+  ],
+  "rulesText": "召喚時：可以公開牌組頂部六張牌，將其中一張「幻海人 塔薩」以外的「蒼巨人」僕從加入手牌，其餘棄置。",
+  "power": 2,
+  "toughness": 2,
+  "abilities": [
+    {
+      "id": "reveal-giant",
+      "type": "triggered",
+      "triggerCondition": "ON_ENTER_BATTLEFIELD",
+      "trigger": {
+        "subject": "self",
+        "listener": {
+          "kind": "watcher",
+          "activeZones": [
+            "battlefield"
+          ]
+        }
+      },
+      "effect": {
+        "family": "cards",
+        "operation": "reveal_top",
+        "params": {
+          "amount": 6,
+          "min": 1,
+          "max": 1,
+          "remainder": "discard",
+          "filter": {
+            "cardTypes": [
+              "Creature"
+            ],
+            "subTypes": [
+              "蒼巨人"
+            ],
+            "excludedNames": [
+              "幻海人 塔薩"
+            ]
+          }
+        },
+        "choice": {
+          "kind": "optional",
+          "prompt": "公開牌組頂部六張牌？"
+        }
+      }
+    }
+  ]
+}

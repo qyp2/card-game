@@ -1,11 +1,14 @@
+import AutoPassControl from '@client/components/AutoPassControl';
+import RoomControls from '@client/components/RoomControls';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createElement, type ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import App from '@client/App';
 import GameLog from '@client/components/GameLog';
 import CardComponent from '@client/components/CardComponent';
+import CardObservations from '@client/components/CardObservations';
 import StartScreen from '@client/components/StartScreen';
-import { CardSurface } from '@card-game/ui';
+import { CardSurface, Toast, cardArt } from '@card-game/ui';
 import { useGameStore } from '@client/store/gameStore';
 import { useGameActions } from '@client/hooks/useGameActions';
 import socket from '@client/socket';
@@ -22,34 +25,73 @@ vi.mock('@client/store/gameStore', async importOriginal => {
 describe('action feedback and tracing', () => {
   beforeEach(() => useGameStore.setState({ lastSeq: 0, room: createTestRoom(), roomId: null, myPlayerId: 'player1', error: null, log: [], targeting: null }));
   afterEach(() => vi.restoreAllMocks());
-  it('uses the identical shared face in hand while retaining battlefield labels and state classes', () => {
+  it('shows active observations without exposing the archived panel', () => {
+    const room = createTestRoom();
+    room.observations = { active: [], history: [{ id: 'past', ordered: true, turnNumber: 3, count: 2 }] };
+    useGameStore.setState({ room });
+    expect(renderToStaticMarkup(createElement(CardObservations))).toBe('');
+
+    const active = { id: 'now', ordered: true, turnNumber: 4, count: 1 };
+    useGameStore.setState({ room: { ...room, observations: { ...room.observations, active: [active] } } });
+    const html = renderToStaticMarkup(createElement(CardObservations));
+    expect(html).toContain('Observed cards');
+    expect(html).toContain('Turn 4');
+    expect(html).not.toContain('Observation history');
+    expect(html).not.toContain('Turn 3');
+  });
+  it('displays the authorized stored cards under their exact host revision', () => {
+    const room = createTestRoom();
+    const card = room.players.player1.hand[0];
+    const host = { ...card, uuid: 'leon-host', label: 'Leon on the battlefield',
+      state: { ...card.state, zone: 'battlefield' as const, zoneRevision: 2 } };
+    room.battlefield = [host];
+    room.hostedCards = [
+      { hostUuid: host.uuid, hostRevision: 2, cards: [{ ...card, name: 'Visible stored card' }] },
+      { hostUuid: host.uuid, hostRevision: 0, cards: [{ ...card, name: 'Card under the former host' }] },
+    ];
+    useGameStore.setState({ room });
+    const html = renderToStaticMarkup(createElement(CardObservations));
+    expect(html).toContain('Stored cards');
+    expect(html).toContain('Leon on the battlefield');
+    expect(html).toContain('Visible stored card');
+    expect(html).toContain('Departed host');
+    expect(html).toContain('Card under the former host');
+  });
+
+  it('shows card art without rules text on compact match cards', () => {
     const room = createTestRoom(), card = room.players.player1.hand[0];
     useGameStore.setState({ room });
-    const surface = renderToStaticMarkup(createElement(CardSurface, { card }));
+    const surface = renderToStaticMarkup(createElement(CardSurface, { card, art: cardArt(card.definitionId) }));
     const hand = renderToStaticMarkup(createElement(CardComponent, { card, zone: 'hand' }));
-    expect(hand.replace(/class="card +"/, 'class="card"')).toBe(surface);
-    const battle = { ...card, label: 'Effective <label>', state: { ...card.state, isTapped: true, summoningSickness: true } };
+    expect(surface).toContain('class="card-rules"');
+    expect(hand).not.toContain('card-rules');
+    expect(hand).toContain('aria-keyshortcuts="I"');
+    expect(hand).toContain('card-text-art');
+    const battle = { ...card, label: 'Effective <label>', state: { ...card.state, zone: 'battlefield' as const, isTapped: true, summoningSickness: true } };
     const html = renderToStaticMarkup(createElement(CardComponent, { card: battle, zone: 'battlefield' }));
     expect(html).toContain('Effective &lt;label&gt;'); expect(html).toContain('tapped'); expect(html).toContain('summoning-sick');
+    expect(html).not.toContain('card-rules');
   });
   it('keeps a requested deck pending for account sign-in and blocks accidental room creation', () => {
     vi.stubGlobal('window', { location: { search: '?deckId=00000000-0000-4000-8000-000000000001' } });
     try {
       const html = renderToStaticMarkup(createElement(StartScreen));
       expect(html).toContain('Sign in with the account that saved this deck');
-      expect(html).toMatch(/<button disabled="">Create New Room<\/button>/);
+      expect(html).toMatch(/<button\b[^>]*\bdisabled=""[^>]*>Create New Room<\/button>/);
     } finally { vi.unstubAllGlobals(); }
   });
-  it.each([null, 'room'])('shows a dismissible rejection on screen %s without changing room data', roomId => {
+  it.each([null, 'room'])('shows a self-dismissing rejection on screen %s without changing room data', roomId => {
     useGameStore.setState({ roomId, error: 'Not your priority!' });
     const before = useGameStore.getState().room;
     let tree!: ReactElement<{ children: ReactElement[] }>;
     const Harness = () => { tree = App() as ReactElement<{ children: ReactElement[] }>; return tree; };
     const html = renderToStaticMarkup(createElement(Harness));
-    expect(html).toContain('role="alert"'); expect(html).toContain('Not your priority!'); expect(html).toContain('Dismiss');
-    const alert = tree.props.children.find(child => child?.props?.role === 'alert')!;
-    const button = alert.props.children.find((child: ReactElement) => child?.type === 'button');
-    button.props.onClick(); expect(useGameStore.getState().error).toBeNull(); expect(useGameStore.getState().room).toBe(before);
+    expect(html).toContain('role="alert"'); expect(html).toContain('Not your priority!');
+    /* The toast carries no close button on purpose: it counts itself down and calls
+       onDismiss once the fade finished, so nothing has to be clicked mid-turn. */
+    expect(html).not.toContain('Dismiss');
+    const toast = tree.props.children.find(child => child?.type === Toast)!;
+    toast.props.onDismiss(); expect(useGameStore.getState().error).toBeNull(); expect(useGameStore.getState().room).toBe(before);
   });
   it('sends and logs one generated command ID through the existing hook', () => {
     useGameStore.setState({ roomId: 'room' });
@@ -106,5 +148,39 @@ describe('action feedback and tracing', () => {
       useGameStore.getState().applyDelta({ protocolVersion: 1, viewerId: 'player1', roomId: 'room', seq: 1, timestamp: 0, changes: [] });
       expect(info).not.toHaveBeenCalled();
     } finally { (gameConfig.logging as any).actions = original; }
+  });
+});
+
+describe('room controls', () => {
+  it('offers concession during a match and only leaving after it ends', () => {
+    useGameStore.setState({ roomId: 'room', room: createTestRoom({ status: 'playing' }) });
+    expect(renderToStaticMarkup(createElement(RoomControls))).toContain('Concede &amp; Leave');
+    expect(renderToStaticMarkup(createElement(RoomControls))).not.toContain('Priority controls');
+    useGameStore.setState({ room: createTestRoom({ status: 'gameOver' }) });
+    const ended = renderToStaticMarkup(createElement(RoomControls));
+    expect(ended).toContain('Leave room'); expect(ended).not.toContain('Concede');
+  });
+});
+
+describe('auto-pass controls', () => {
+  it('sends only the preference and waits for server acknowledgment', () => {
+    useGameStore.setState({ roomId: 'room', autoPass: { enabled: false, passAt: null } });
+    let actions!: ReturnType<typeof useGameActions>;
+    renderToStaticMarkup(createElement(() => { actions = useGameActions(); return null; }));
+    actions.setAutoPass(true);
+    expect(socket.emit).toHaveBeenLastCalledWith('setAutoPass', { protocolVersion: 1, roomId: 'room', enabled: true });
+    actions.setAutoPass(false, 3);
+    expect(socket.emit).toHaveBeenLastCalledWith('setAutoPass', { protocolVersion: 1, roomId: 'room', enabled: false, untilTurn: 3 });
+    expect(useGameStore.getState().autoPass.enabled).toBe(false);
+  });
+  it('shows the active mode and restores it visually when the turn advances', () => {
+    useGameStore.setState({ roomId: 'room', room: createTestRoom({ turnNumber: 3 }), roomSync: 'live',
+      autoPass: { enabled: true, passAt: null, untilTurn: 3 } });
+    expect(renderToStaticMarkup(createElement(AutoPassControl))).toMatch(/aria-pressed="true"[^>]*>Stop passing/);
+    useGameStore.setState({ room: createTestRoom({ turnNumber: 4 }) });
+    const nextTurn = renderToStaticMarkup(createElement(AutoPassControl));
+    expect(nextTurn).toMatch(/aria-pressed="true"[^>]*>Auto/);
+    expect(nextTurn).toContain('Pass for this turn');
+    useGameStore.setState({ autoPass: { enabled: false, passAt: null } });
   });
 });

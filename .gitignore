@@ -3,12 +3,14 @@ test.txt
 tem/
 build/
 dist/
+coverage/
 node_modules/
 data/deltas.jsonl*
 data/admin-audit.jsonl*
 config.local.json
 data/*.sqlite*
 data/backups/
+output/
 .worktrees/
 .superpowers/
 .agents/
@@ -23,7 +25,7 @@ notes/
 docs/development/
 docs/superpowers/
 
-# Security lab (see lab/README.md): never commit evidence or key material.
+# Security lab (see lab/README.md): never commit raw evidence or key material.
 lab/**/__pycache__/
 lab/**/*.pyc
 lab/**/.venv/
@@ -31,7 +33,21 @@ lab/findings/evidence/*
 !lab/findings/evidence/.gitkeep
 lab/crypto/*.key
 lab/crypto/*.pem
+# Local lab/demo settings and generated private evidence.
+lab/**/*.local.json
+deploy/profiles/*.local.json
+deploy/cloudflare/secrets/
+lab/runs/
+data/**/*.sqlite*
+data/**/*.jsonl*
+/data/scenario-lab/tester-manual/
 *.pcap
 *.pcapng
 
 tsconfig.tsbuildinfo
+
+# Local verification output and scratch artifacts.
+outputs/
+
+# Local agent/tool configuration (machine specific).
+.codex/

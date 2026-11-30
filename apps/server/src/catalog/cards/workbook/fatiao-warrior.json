@@ -1,0 +1,88 @@
+{
+  "schemaVersion": 1,
+  "id": "fatiao-warrior",
+  "name": "法蒂奧戰士",
+  "manaCost": "{R}{R}",
+  "cardTypes": [
+    "Creature"
+  ],
+  "subTypes": [
+    "烈龍"
+  ],
+  "colors": [
+    "red"
+  ],
+  "rulesText": "① 召喚/攻擊時：對對手一體僕從造成3點傷害",
+  "power": 2,
+  "toughness": 3,
+  "abilities": [
+    {
+      "id": "entry-damage",
+      "type": "triggered",
+      "triggerCondition": "ON_ENTER_BATTLEFIELD",
+      "trigger": {
+        "subject": "self",
+        "listener": {
+          "kind": "watcher",
+          "activeZones": [
+            "battlefield"
+          ]
+        }
+      },
+      "effect": {
+        "family": "characteristics",
+        "operation": "adjust_stats_and_damage",
+        "params": {
+          "damage": 3
+        },
+        "tags": [
+          "damage"
+        ],
+        "targeting": {
+          "type": "permanent",
+          "controller": "opponent",
+          "cardTypes": [
+            "Creature"
+          ],
+          "required": true,
+          "minTargets": 1,
+          "maxTargets": 1
+        }
+      }
+    },
+    {
+      "id": "attack-damage",
+      "type": "triggered",
+      "triggerCondition": "ON_ATTACK",
+      "trigger": {
+        "subject": "self",
+        "listener": {
+          "kind": "watcher",
+          "activeZones": [
+            "battlefield"
+          ]
+        }
+      },
+      "effect": {
+        "family": "characteristics",
+        "operation": "adjust_stats_and_damage",
+        "params": {
+          "damage": 3
+        },
+        "tags": [
+          "damage"
+        ],
+        "targeting": {
+          "type": "permanent",
+          "controller": "opponent",
+          "cardTypes": [
+            "Creature"
+          ],
+          "required": true,
+          "minTargets": 1,
+          "maxTargets": 1
+        }
+      }
+    }
+  ]
+}

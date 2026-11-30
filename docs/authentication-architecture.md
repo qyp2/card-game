@@ -6,7 +6,7 @@
 
 **Milestone 4 update:** the [independent admin app](admin-architecture.md) now supplies room/log/account/config pages, immediate account disabling and durable audited access. Config defaults/lifetimes now live in [dedicated files](configuration-architecture.md). Existing milestone reports remain historical evidence.
 
-This extends [ARCHITECTURE.md](../ARCHITECTURE.md) and the [projection supplement](protocol-projection-architecture.md). See the [implementation ledger](milestone-2-implementation.md) and [completion report](phase-2-status-2026-10-26.md) for scope and evidence.
+This extends [ARCHITECTURE.md](../ARCHITECTURE.md) and the [projection supplement](protocol-projection-architecture.md).
 
 ## Identity and authorization
 
@@ -35,7 +35,7 @@ flowchart LR
 
 ## Separate admin sessions
 
-**Milestone 6 implementation:** [navigation/public sessions](navigation-session-architecture.md) extends the legacy bearer design with a shared HttpOnly browser family and tab-specific game credentials/seats. Browser login rotates its prior family; legacy `/api/auth/login` retains historical same-account game-scope rotation. Explicit local/family/account-wide public logout and instance binding are implemented. Separate admin scope/current-role checks below still apply; see [current evidence](phase-6-status-2026-10-29.md).
+**Navigation and public sessions:** [navigation/public sessions](navigation-session-architecture.md) extends the legacy bearer design with a shared HttpOnly browser family and tab-specific game credentials/seats. Browser login rotates its prior family; legacy `/api/auth/login` retains historical same-account game-scope rotation. Explicit local/family/account-wide public logout and instance binding are implemented. Separate admin scope/current-role checks below still apply.
 
 The shared verifier checks token validity, expiry, revocation and current account status. It does not grant admin permission. A fresh login with `scope: "admin"` requires both the password and a server-provisioned admin account. It issues a separate token with a 15-minute lifetime. Game sessions have an eight-hour lifetime; guests have 24 hours. Game and admin login rotations affect their own scope. Logging out one token revokes that token.
 
@@ -93,4 +93,26 @@ All POST bodies carry `protocolVersion: 1`. Login credentials stay in the HTTP b
 
 `apps/admin` is a separate bundle with its own session key and production origin configuration. Its login requests `scope: "admin"`; it never copies a game token. The room list/inspector displays phase, priority, stack, choices and zones with a full JSON view. It shows expiry/access errors and cancels stale reads. Short polling uses bounded authenticated HTTP APIs.
 
-Milestone 4 also implements bounded signed-cursor log viewing, account disabling with both-scope revocation and a durable audit trail. It includes dedicated-origin/CSP serving examples; deployed TLS, MFA and broader privileged-operation reauthentication remain later work. The game socket is not reused for privileged inspection. See the [current admin supplement](admin-architecture.md) and [verification report](phase-4-status-2026-10-27.md).
+Bounded signed-cursor log viewing, account disabling with both-scope revocation and a durable audit trail are also implemented. It includes dedicated-origin/CSP serving examples; deployed TLS, MFA and broader privileged-operation reauthentication remain later work. The game socket is not reused for privileged inspection. See the [current admin supplement](admin-architecture.md).
+
+## Optional external account authority
+
+Set `ACCOUNTS_URL`, `ACCOUNTS_PROJECT_ID`, and `ACCOUNTS_PROJECT_KEY` together in the game server environment. Use an HTTPS origin and a project key with `project.read`, `accounts.signup`, `sessions.create`, `sessions.verify`, `sessions.revoke`, `sessions.activity`, and `accounts.manage`. Keep the key in server secret storage. The adapter permits loopback HTTP for non-production rehearsal. Local admin bootstrap applies only in the game's standalone account mode.
+
+On a dedicated local lab, Accounts 4A can issue new Tester sessions without idle or fixed timeouts using `FOURA_TESTER_NO_TIMEOUT=1`. Set it on the 4A service and have testers sign in again. The game still checks current access, and sign-out, disablement or a role change can revoke it. Remove the setting and restart 4A to restore normal Tester expiry. [Tester manual](tester-manual/README.md)
+
+Players sign up and sign in on the game page. 4A manages accounts, roles, and disablement. The game stores a stable account ID for deck ownership and issues its own browser and game-tab credentials. It keeps 4A session tokens in memory, so a game-server restart requires signing in again.
+
+The game forwards passwords submitted on game pages to 4A. In this mode 4A alone verifies passwords, and the game stores no new password hashes. A migrated account can retain its existing legacy hash as cutover data.
+
+Project Admins list, create, promote, demote, disable, and enable accounts in Game Admin. The game server sends each request to 4A with the project credential and the signed-in Admin’s session. 4A authorizes the actor, protects the last enabled Admin, writes the account and audit records, and revokes affected sessions. The game lists the authoritative directory and records operation success after confirmation. Changes through Game Admin also invalidate affected local sessions with a superseded role or a disabled account.
+
+Ordinary match commands and auto-pass check a local 4A decision shared by tabs from the same sign-in. Active game connections refresh that decision in the background once it reaches 20 seconds old. It expires after 30 seconds or at the 4A idle or absolute deadline, whichever comes first. A temporary outage pauses play for both seats once their room has an expired decision. The connections and board stay in place, and play resumes automatically after verification succeeds. A definitive 4A revocation ends the session and its game connections.
+
+Sign-in, new connections, protected HTTP requests, and Test Room controls still verify access with 4A. During an outage the Deck Builder retains the browser identity and allows local draft editing and export. Saved-deck access requires a current 4A check. Project verification runs at startup and rejects a known project or credential mismatch. Temporary failures retry when the service is needed. Calls time out after two seconds. After five consecutive transport or server failures, the game waits 30 seconds before allowing a recovery attempt.
+
+Missing project-key permissions are a service failure for players and an operator diagnostic. Admin and Scenario Lab audit records distinguish an unavailable authority from access denial. An established Test Room pauses when its authority check is unavailable and resumes after a successful check. Sign-out ends the local session immediately. If 4A cannot confirm revocation, the game reports that result and retries from a bounded in-memory queue while the server is running.
+
+An enabled lab exposes `/play/test-rooms` for authorized Testers and Admins. The game reports accepted human commands at most once every 20 seconds per sign-in and reports board edits as they happen. Socket checks, polls, and automated passes leave the authority's idle time unchanged. The game retires both seats and the editor when control ends, then retains the board in memory for 24 hours from detachment. The same account with current lab rights can resume with fresh credentials during that window. Closing the room or restarting the game discards its in-process board and checkpoints.
+
+For a disposable migration rehearsal, first make a consistent SQLite snapshot with the server's `backup` command. Run `node apps/server/dist/index.js export-accounts SOURCE_SNAPSHOT NEW_PRIVATE_OUTPUT` to export only legacy identity rows. The output contains password hashes and belongs in restricted temporary storage. Import into the correct project using the account service's operator runbook. Compare account IDs and deck ownership before switching authority. The first successful project verification binds the SQLite instance to that project. A bound database requires the same external project when reopened. Keep the pre-cutover database available for rollback before accepting writes under the new authority.

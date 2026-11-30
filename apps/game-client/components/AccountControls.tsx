@@ -1,22 +1,28 @@
-import { useState } from 'react';
-import { PASSWORD_LIMITS, type PublicAccount } from '@card-game/protocol';
+import { useRef, useState } from 'react';
+import { PASSWORD_LIMITS, registrationPasswordError, type PublicAccount } from '@card-game/protocol';
 import { useAuthStore } from '../auth-state';
 import { useGameStore } from '../store/gameStore';
-import socket, { connectWithSession } from '../socket';
-import { publicSession, safeReturnPath } from '@card-game/browser-session';
+import socket, { connectWithSession, returnToLobby } from '../socket';
+import { publicSession, resolvePublicRoute, safeReturnPath } from '@card-game/browser-session';
 
 export default function AccountControls({ browserAccount }: { browserAccount?: PublicAccount | null } = {}) {
   const { session, busy, error, authenticate, logout } = useAuthStore();
-  const [mode, setMode] = useState<'login' | 'register' | null>(null);
   const [username, setUsername] = useState(''), [password, setPassword] = useState('');
+  /* The clicked button carries the action. A mode held in state would still read the
+     previous value by the time the submit handler runs. */
+  const action = useRef<'login' | 'register'>('login');
+  const [passwordIssue, setPasswordIssue] = useState<string | null>(null);
   const submit = async (event: React.FormEvent) => {
-    event.preventDefault(); if (!mode || busy) return;
+    event.preventDefault(); if (busy) return;
+    const issue = action.current === 'register' ? registrationPasswordError(password) : null;
+    setPasswordIssue(issue);
+    if (issue) return;
     try {
-      const next = await authenticate(mode, username, password);
+      const next = await authenticate(action.current, username, password);
       socket.disconnect();
       const game = useGameStore.getState();
       if (next.roomId) game.setRoomId(next.roomId); else game.clearSession();
-      game.setMyPlayerId(next.playerId); await connectWithSession(); setMode(null);
+      game.setMyPlayerId(next.playerId); await connectWithSession();
       if (typeof window !== 'undefined' && !next.roomId) {
         const url = new URL(window.location.href);
         if (url.searchParams.has('returnTo')) {
@@ -30,28 +36,35 @@ export default function AccountControls({ browserAccount }: { browserAccount?: P
   };
   const signOut = async (mode: 'tab' | 'browser' | 'all') => {
     try { await logout(mode); } catch { /* The local credential is cleared even if HTTP failed. */ }
-    socket.disconnect(); useGameStore.getState().clearSession();
+    socket.disconnect();
+    const game = useGameStore.getState();
+    const roomRoute = typeof window !== 'undefined' && resolvePublicRoute(window.location.pathname).kind === 'room';
+    if (game.roomId || roomRoute) returnToLobby(); else game.clearSession();
   };
   return <section className="account-controls" aria-label="Account">
-    <span>{session?.account || browserAccount ? `Signed in as ${(session?.account ?? browserAccount)!.username}` : 'Guest player'}</span>
     {session?.account && browserAccount && session.account.id !== browserAccount.id && <p>Game account: {session.account.username}. Browser account: {browserAccount.username}.</p>}
     {session?.account || browserAccount ? <>
-      {session?.account ? <button disabled={busy} onClick={() => void signOut('tab')}>End this game session</button> : <button disabled={busy} onClick={() => { void connectWithSession(true).catch(() => useGameStore.getState().setError('Unable to use browser sign-in. Retry or end the current game session.')); }}>Use browser sign-in for this game</button>}
-      <button disabled={busy} onClick={() => void signOut('browser')}>Sign out this browser</button>
-      <button disabled={busy} onClick={() => void signOut('all')}>Sign out all public sessions for {(session?.account ?? browserAccount)!.username}</button>
-    </> : <>
-      <button disabled={busy} onClick={() => { void connectWithSession(true).catch(() => useGameStore.getState().setError('Unable to establish a game session. Retry or sign in.')); }}>Use browser sign-in / start guest</button>
-      <button disabled={busy} onClick={() => setMode('login')}>Sign in</button>
-      <button disabled={busy} onClick={() => setMode('register')}>Create account</button>
-    </>}
-    {error && <p role="alert">{error}</p>}
-    {mode && <form onSubmit={event => void submit(event)}>
-      <label>Username<input autoComplete="username" value={username} minLength={3} maxLength={32} required onChange={event => setUsername(event.target.value)} /></label>
-      <label>Password<input type="password" autoComplete={mode === 'register' ? 'new-password' : 'current-password'} value={password}
-        minLength={mode === 'register' ? PASSWORD_LIMITS.min : undefined} maxLength={256} required onChange={event => setPassword(event.target.value)} /></label>
-      {mode === 'register' && <p>Use 15–128 characters. Your current guest seat will stay with your account.</p>}
-      <button type="submit" disabled={busy}>{mode === 'register' ? 'Create account' : 'Sign in'}</button>
-      <button type="button" disabled={busy} onClick={() => { setMode(null); setPassword(''); }}>Cancel</button>
+      {session?.account
+        ? <button className="account-menu-action" disabled={busy} onClick={() => void signOut('tab')}>End this game session</button>
+        : <button className="account-menu-action" disabled={busy} onClick={() => { void connectWithSession(true).catch(() => useGameStore.getState().setError('Unable to use browser sign-in. Retry or end the current game session.')); }}>Use browser sign-in for this game</button>}
+      <button className="account-menu-action" disabled={busy} onClick={() => void signOut('browser')}>Sign out this browser</button>
+      <button className="account-menu-action" disabled={busy} onClick={() => void signOut('all')}>Sign out all public sessions</button>
+    </> : <form className="account-form" onSubmit={event => void submit(event)}>
+      <label>Username
+        <input autoComplete="username" value={username} minLength={3} maxLength={32} required onChange={event => setUsername(event.target.value)} />
+      </label>
+      <label>Password
+        <input type="password" autoComplete="current-password" value={password} maxLength={512} required
+          aria-invalid={!!passwordIssue} aria-describedby={passwordIssue ? 'game-password-issue' : undefined}
+          onChange={event => { setPassword(event.target.value); setPasswordIssue(null); }} />
+      </label>
+      {passwordIssue && <p id="game-password-issue" role="alert">{passwordIssue}</p>}
+      <p className="account-form-note">New passwords need at least {PASSWORD_LIMITS.min} characters.</p>
+      <div className="account-form-actions">
+        <button type="submit" className="account-menu-action" disabled={busy} onClick={() => { action.current = 'login'; }}>Sign in</button>
+        <button type="submit" className="account-menu-action" disabled={busy} onClick={() => { action.current = 'register'; }}>Create account</button>
+      </div>
     </form>}
+    {error && <p role="alert">{error}</p>}
   </section>;
 }

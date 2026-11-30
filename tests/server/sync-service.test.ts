@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { gameReducer } from '@engine/game-reducer';
+import { projectDamageImpact } from '@server/projection/damage-impacts';
 import { buildPlayerView } from '@server/projection/view-builder';
 import { SyncService, type StateDelta } from '@server/rooms/sync-service';
 import { createTestRoom } from '../helpers/test-room-factory';
@@ -45,7 +46,7 @@ describe('SyncService', () => {
 
   describe('buildDelta + broadcast', () => {
     it('round-trips replacement choices, actual keyword results and event batches through JSONL', () => {
-      const source = creature('source', 'player1', 2, 8, ['Infect', 'Lifelink']);
+      const source = creature('source', 'player1', 2, 8, ['Lifelink']);
       room.battlefield = [source];
       room.replacementEffects = [
         { id: 'double', label: 'Double', operation: { type: 'damage_scale', factor: 2 } },
@@ -65,7 +66,7 @@ describe('SyncService', () => {
       const result = engine.executePlayerAction(choice.playerId, 'choose', { choiceId: choice.id, choices: ['prevent'] });
       expect(result.success).toBe(true);
       save(pending, result.success ? result.mutations! : []);
-      expect(engine.roomState.players.player2.poison).toBe(4);
+      expect(engine.roomState.players.player2.life).toBe(16);
       expect(engine.roomState.players.player1.life).toBe(24);
       const records = service.replay(room.roomId);
       const replayed = records.reduce((state, record) => applyDeltaChanges(state, record.changes), initial);
@@ -73,7 +74,7 @@ describe('SyncService', () => {
       const events = records.flatMap(record => record.batches?.flatMap(batch => batch.events) ?? []);
       expect(events.filter(event => event.eventId === 'DAMAGE_DEALT').map(event => event.payload.amount)).toEqual([4]);
       expect(events.filter(event => event.eventId === 'LIFE_GAINED').map(event => event.payload.amount)).toEqual([4]);
-      expect(events.some(event => event.eventId === 'MUTATION_APPLIED' && event.payload.mutation.type === 'ADD_POISON')).toBe(true);
+      expect(events.filter(event => event.eventId === 'LIFE_LOST').map(event => event.payload.amount)).toEqual([4]);
       engine.dispose();
     });
 
@@ -106,6 +107,25 @@ describe('SyncService', () => {
       const replayed = applyDeltaChanges(room, delta.changes);
       expect(replayed.players.player1.hand).toHaveLength(2);
       expect(replayed).toEqual(engine.roomState);
+    });
+
+    it('round-trips a transfer to another hand and a discard back to the owner', () => {
+      const card = instantiateCard('empire-servant');
+      card.state = { ...card.state, ownerId: 'player2', controllerId: 'player2', zone: 'library' };
+      room.players.player2.deck = [card];
+      const moves: GameMutation[] = [
+        { type: 'MOVE_CARD', cardUuid: card.uuid, playerId: 'player2', handRecipientId: 'player1',
+          from: 'library', to: 'hand', reason: 'draw' },
+        { type: 'MOVE_CARD', cardUuid: card.uuid, playerId: 'player1', from: 'hand', to: 'graveyard', reason: 'discard' },
+      ];
+      const drawn = gameReducer(room, moves[0]);
+      const hidden = buildPlayerView(drawn, 'player2');
+      expect(hidden.players.player1.hand).toEqual([]);
+      expect(drawn.players.player1.hand.some(item => item.uuid === card.uuid)).toBe(true);
+      const delta = service.buildDelta(room, moves, { action: 'cross-hand', playerId: 'player1' });
+      const replayed = applyDeltaChanges(room, delta.changes);
+      expect(replayed).toEqual(moves.reduce(gameReducer, room));
+      expect(replayed.players.player2.graveyard[0].uuid).toBe(card.uuid);
     });
 
     it('should emit stateDelta to both players', () => {
@@ -375,6 +395,40 @@ describe('SyncService', () => {
       expect(damageChanges[0].path).toBe('battlefield[0].state.damageTaken');
       expect(damageChanges[0].value).toBe(0);
       expect(damageChanges[0].oldValue).toBe(1);
+    });
+  });
+});
+
+
+describe('damage impact projection', () => {
+  const hit = {
+    eventId: 'DAMAGE_DEALT' as const, roomId: 'impact', eventUuid: 'event', batchId: 'batch',
+    payload: { amount: 2, combat: false, recipient: { cardUuid: 'target' } },
+  };
+  const target = creature('target', 'player2');
+  const before = createTestRoom({ roomId: 'impact', battlefield: [target] });
+
+  it('plays a lethal hit at the old target and skips a new incarnation of the same card', () => {
+    const after = { ...before, battlefield: [] };
+    expect(projectDamageImpact(hit, before, after, 'player1')).toEqual({
+      target: { kind: 'permanent', cardUuid: target.uuid, zoneRevision: 0 }, combat: false,
+    });
+    const reentered = { ...target, state: { ...target.state, zoneRevision: 2 } };
+    expect(projectDamageImpact(hit, before, { ...after, battlefield: [reentered] }, 'player1')).toBeUndefined();
+  });
+
+  it('ignores prevented damage and effects on objects absent from both frames', () => {
+    expect(projectDamageImpact({ ...hit, payload: { ...hit.payload, amount: 0 } }, before, before, 'player1')).toBeUndefined();
+    expect(projectDamageImpact(hit, undefined, { ...before, battlefield: [] }, 'player1')).toBeUndefined();
+  });
+
+  it('projects a live source and color from a current-only frame', () => {
+    const source = creature('fire', 'player1');
+    source.blueprint = { ...source.blueprint, colors: ['red'] };
+    const event = { ...hit, payload: { ...hit.payload, card: source, recipient: { playerId: 'player2' } } };
+    expect(projectDamageImpact(event, undefined, { ...before, battlefield: [source, target] }, 'player1')).toEqual({
+      source: { kind: 'permanent', cardUuid: source.uuid, zoneRevision: 0 },
+      target: { kind: 'player', playerId: 'player2' }, combat: false, color: 'red',
     });
   });
 });

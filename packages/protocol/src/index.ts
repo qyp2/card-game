@@ -18,3 +18,7 @@ export * from './rest/admin';
 export * from './decks/deck';
 export * from './decks/eligibility';
 export * from './rest/platform';
+
+export * from './scenarios/scenario';
+export * from './scenarios/playtest';
+export * from './decks/editor';

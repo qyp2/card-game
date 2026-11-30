@@ -25,6 +25,23 @@ function spell(source: ReturnType<typeof instantiateCard>): SpellStackObject {
 }
 
 describe('central zone transitions', () => {
+  it('rejects host moves with an absent or stale destination before removing a card', () => {
+    const room = createTestRoom();
+    const card = room.players.player1.hand[0];
+    const host = instantiateCard('wind-spirit-chief-leon');
+    host.state = { ...host.state, zone: 'battlefield', zoneRevision: 2, ownerId: 'player1', controllerId: 'player1' };
+    room.battlefield = [host];
+    const move = { type: 'MOVE_CARD', cardUuid: card.uuid, playerId: 'player1', from: 'hand', to: 'hosted' } as const;
+    expect(gameReducer(room, move)).toBe(room);
+    expect(gameReducer(room, { ...move, toHost: { host: { cardUuid: host.uuid, zoneRevision: 1 }, visibility: 'public' } })).toBe(room);
+    expect(gameReducer(room, { ...move, toHost: { host: { cardUuid: host.uuid, zoneRevision: 2 },
+      visibility: 'owner', viewerId: 'departed' } })).toBe(room);
+    expect(gameReducer(room, { ...move, to: 'graveyard', handRecipientId: 'player2' })).toBe(room);
+    const stored = gameReducer(room, { ...move, toHost: { host: { cardUuid: host.uuid, zoneRevision: 2 }, visibility: 'public' } });
+    expect(stored.players.player1.hosted?.map(value => value.uuid)).toEqual([card.uuid]);
+    expect(stored.players.player1.hand).toEqual([]);
+  });
+
   it.each(['hand', 'graveyard', 'library'] as const)('resets active state when leaving for %s and preserves identity/information', to => {
     const { room, card } = fixture();
     const before = structuredClone(card.state);
@@ -32,7 +49,8 @@ describe('central zone transitions', () => {
     const moved = next.players.player1[to === 'library' ? 'deck' : to][0];
     expect(moved.uuid).toBe(card.uuid);
     expect(moved.blueprint).toBe(card.blueprint);
-    expect(moved.state).toEqual({ zone: to, zoneRevision: 1, characteristicTimestamp: 1, ownerId: 'player1', controllerId: 'player1',
+    expect(moved.state).toEqual({ zone: to, visibility: { hand: 'owner', graveyard: 'public', library: 'hidden' }[to],
+      visibilityZone: to, zoneRevision: 1, characteristicTimestamp: 1, ownerId: 'player1', controllerId: 'player1',
       isTapped: false, damageTaken: 0, counters: {}, summoningSickness: false, attackedThisTurn: false });
     expect(card.state).toEqual(before);
     expect(next.battlefield).toEqual([]);

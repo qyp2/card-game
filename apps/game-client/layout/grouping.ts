@@ -6,14 +6,15 @@
  *   1. Which logical band does a permanent belong to? Creatures, lands and
  *      artifacts read very differently, so they never share one undifferentiated
  *      row.
- *   2. Which permanents are visually identical? Fifty Goblin tokens should be
- *      one stack with a count, not fifty overlapping cards.
+ *   2. Which permanents are visually identical and can share a slot?
  *
  * Grouping is presentation only. Every card keeps its own uuid, its own click
  * handler and its own targeting behaviour.
  */
 
 import type { CardView } from '@card-game/protocol';
+import { cardAnchor } from '../presentation/board-anchors';
+import { permanentBadges } from '../presentation/permanent-statuses';
 
 export type PermanentCategory = 'creature' | 'planeswalker' | 'artifact' | 'enchantment' | 'land' | 'other';
 
@@ -66,51 +67,59 @@ export function groupPermanents(cards: readonly CardView[]): PermanentGroupView[
   }));
 }
 
-export interface TokenGroupView {
-  /** Stable identity for the stack: the signature for tokens, the uuid otherwise. */
+export interface PermanentStack {
+  /** Stable identity for the visual stack. */
   key: string;
   cards: CardView[];
 }
 
 /**
- * Everything that makes two tokens visually interchangeable. Tapped state,
+ * Everything that makes two permanents visually interchangeable. Tapped state,
  * damage, counters and attachments all split a stack, because a tapped 2/2 and
  * an untapped 2/2 are not the same object to the player.
  */
-export function tokenSignature(card: CardView): string {
+export function permanentSignature(card: CardView): string {
   const state = card.state;
-  return [
+  return JSON.stringify([
     card.definitionId,
+    !!card.isToken,
     card.name,
-    card.power ?? '',
-    card.toughness ?? '',
-    state.isTapped ? 'tapped' : 'ready',
-    state.damageTaken ?? 0,
-    state.summoningSickness ? 'sick' : '',
-    state.attackedThisTurn ? 'attacked' : '',
-    state.attachedTo ?? '',
-    state.attachedToPlayerId ?? '',
-    JSON.stringify(state.counters ?? {}),
-  ].join('|');
+    card.rulesText,
+    card.manaCost,
+    [...card.cardTypes].sort(),
+    [...card.subTypes].sort(),
+    [...card.keywords].sort(),
+    card.power,
+    card.toughness,
+    !!state.isTapped,
+    !!state.summoningSickness,
+    !!state.attackedThisTurn,
+    state.controllerId,
+    state.attachedTo,
+    state.attachedToRevision,
+    state.attachedToPlayerId,
+    state.protectorId,
+    permanentBadges(card).map(badge => JSON.stringify([badge.tone, badge.detail])).sort(),
+  ]);
 }
 
 /**
- * Collapse identical tokens into stacks. Non-tokens always stay singletons so
- * two copies of the same creature card remain individually selectable.
+ * Stack matching permanents. Hosts remain separate so their attachments
+ * stay beside the correct card.
  */
-export function groupTokens(cards: readonly CardView[]): TokenGroupView[] {
-  const groups: TokenGroupView[] = [];
-  const bySignature = new Map<string, TokenGroupView>();
+export function groupIdenticalPermanents(cards: readonly CardView[], attachments?: ReadonlyMap<string, readonly CardView[]>): PermanentStack[] {
+  const groups: PermanentStack[] = [];
+  const bySignature = new Map<string, PermanentStack>();
   for (const card of cards) {
-    if (!card.isToken) {
+    if (attachments?.has(cardAnchor('battlefield', card))) {
       groups.push({ key: card.uuid, cards: [card] });
       continue;
     }
-    const key = tokenSignature(card);
+    const key = permanentSignature(card);
     const existing = bySignature.get(key);
     if (existing) existing.cards.push(card);
     else {
-      const group: TokenGroupView = { key, cards: [card] };
+      const group: PermanentStack = { key, cards: [card] };
       bySignature.set(key, group);
       groups.push(group);
     }

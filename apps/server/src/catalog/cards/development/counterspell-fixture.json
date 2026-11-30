@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "id": "counterspell-fixture",
+  "name": "Counterspell",
+  "manaCost": "{U}{U}",
+  "cardTypes": [
+    "Spell"
+  ],
+  "rulesText": "Counter target spell.",
+  "castRequirements": {
+    "speed": "instant",
+    "allowedZones": [
+      "hand"
+    ]
+  },
+  "onCastEffects": [
+    {
+      "family": "stack",
+      "operation": "counter",
+      "params": {},
+      "targeting": {
+        "type": "spell",
+        "required": true,
+        "minTargets": 1,
+        "maxTargets": 1
+      }
+    }
+  ]
+}

@@ -1,0 +1,78 @@
+{
+  "schemaVersion": 1,
+  "id": "fireball",
+  "name": "火球術",
+  "manaCost": "{R}{R}",
+  "cardTypes": [
+    "Spell"
+  ],
+  "subTypes": [
+    "炎兵"
+  ],
+  "colors": [
+    "red"
+  ],
+  "castRequirements": {
+    "speed": "instant",
+    "allowedZones": [
+      "hand"
+    ]
+  },
+  "rulesText": "主 ; 灼熱2：放置兩個灼熱指數在對手場上的僕從/遺跡 （僕從的灼熱達到目前攻擊力＋生命值上限時破壞）\n速：對對手玩家造成5點傷害（遺跡的灼熱達到其能量總值時破壞。）",
+  "modeCount": {
+    "min": 1,
+    "max": 1
+  },
+  "modes": [
+    {
+      "id": "main-scorch",
+      "label": "主：灼熱2",
+      "castSpeed": "sorcery",
+      "effects": [
+        {
+          "family": "counters",
+          "operation": "add",
+          "params": {
+            "counterType": "scorch",
+            "amount": 2
+          },
+          "targeting": {
+            "type": "permanent",
+            "controller": "opponent",
+            "anyOf": [
+              { "cardTypes": ["Creature"] },
+              { "cardTypes": ["Artifact"], "not": { "subTypes": ["Equipment"] } }
+            ],
+            "required": true,
+            "minTargets": 1,
+            "maxTargets": 1
+          }
+        }
+      ]
+    },
+    {
+      "id": "instant-damage",
+      "label": "速：對對手玩家造成5點傷害",
+      "castSpeed": "instant",
+      "effects": [
+        {
+          "family": "resources",
+          "operation": "adjust_life",
+          "params": {
+            "amount": -5
+          },
+          "tags": [
+            "damage"
+          ],
+          "targeting": {
+            "type": "player",
+            "controller": "opponent",
+            "required": true,
+            "minTargets": 1,
+            "maxTargets": 1
+          }
+        }
+      ]
+    }
+  ]
+}

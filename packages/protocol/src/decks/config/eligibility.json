@@ -1,14 +1,26 @@
 {
   "unlimitedCopies": [
-    "land-red"
+    "land-red",
+    "phantom-underworld",
+    "beast-holy-land",
+    "aurora-northland",
+    "angel-holy-land",
+    "sea-domain",
+    "ancient-weapon-battlefield",
+    "blazing-dragon-habitat",
+    "divine-wind-torii",
+    "nether-ancient-land",
+    "thunder-main-camp"
   ],
   "excludedCards": [
     "ability-counter-fixture",
     "choice-practice",
     "counterspell-fixture",
-    "paper",
-    "rock",
-    "scissors",
     "trigger-probe"
-  ]
+  ],
+  "copyLimits": {
+    "phantom-castle": 1,
+    "worlds-sea": 1,
+    "phantom-puppet": 20
+  }
 }

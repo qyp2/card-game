@@ -80,18 +80,24 @@ describe('Milestone 6 public browser families and tab ownership', () => {
 
   it('creates distinct bounded game seats, reuses a tab credential and refuses sibling room claims', async () => {
     const web = browser(); await web.client.authenticate('register', 'alice', password);
+    expect((await web.client.me()).accountHasRoom).toBeUndefined();
     const a = await web.client.tab(), b = await web.client.tab(); expect(a.playerId).not.toBe(b.playerId);
     expect((await web.client.tab(a)).token).toBe(a.token);
     await expect(web.client.tab()).rejects.toMatchObject({ status: 409 });
     const socket = await socketFor(a), created = once<{ roomId: string }>(socket, 'roomCreated');
     const saved = await web.client.request('/api/decks', { method: 'POST', body: { protocolVersion: 1, deck } }) as { deck: { id: string } };
     socket.emit('createRoom', { protocolVersion: 1, deckId: saved.deck.id }); const roomId = (await created).roomId;
+    expect((await web.client.me()).accountHasRoom).toBe(true);
     expect((await verifyRoomResume(roomId, a, undefined, (input, init) => fetch(url + input, init))).playerId).toBe(a.playerId);
     await expect(verifyRoomResume(roomId, b, undefined, (input, init) => fetch(url + input, init))).rejects.toThrow('unavailable');
     await expect(web.client.tab(b, roomId)).rejects.toMatchObject({ status: 403 });
     expect((await request('/api/rooms/' + roomId + '/resume')).status).toBe(401);
     expect((await request('/api/rooms/not-owned/resume', 'GET', { Authorization: 'Bearer ' + a.token })).status).toBe(404);
     expect(application.auth.sessions.validate(a.token)).toBeDefined();
+    const left = once(socket, 'roomLeft');
+    socket.emit('leaveRoom', { protocolVersion: 1, roomId });
+    await left;
+    expect((await web.client.me()).accountHasRoom).toBeUndefined();
   });
 
   it('supports local tab logout, browser-family logout and fixed parent expiry', async () => {
@@ -148,10 +154,10 @@ describe('Milestone 6 public browser families and tab ownership', () => {
   it('signs in once, saves in the builder, plays a complete turn, then updates without revoking its seat', async () => {
     const web = browser(), other = browser();
     const identity = await web.client.authenticate('register', 'alice', password); await other.client.authenticate('register', 'bob', password);
-    const builder = new BuilderApi(undefined, web.client), saved = await builder.save(undefined, deck);
+    const builder = new BuilderApi(web.client), saved = await builder.save(deck);
     const a = await web.client.tab(), b = await other.client.tab(), p1 = await socketFor(a), p2 = await socketFor(b);
     const created = once<{ roomId: string }>(p1, 'roomCreated'); p1.emit('createRoom', { protocolVersion: 1, deckId: saved.id }); const roomId = (await created).roomId;
-    const bDeck = await new BuilderApi(undefined, other.client).save(undefined, deck);
+    const bDeck = await new BuilderApi(other.client).save(deck);
     const joined = once(p2, 'roomJoined'); p2.emit('joinRoom', { protocolVersion: 1, roomId, deckId: bDeck.id }); await joined;
     const room = () => application.store.getRoom(roomId)!;
     async function action(socket: Socket, actionId: string, data: Record<string, unknown> = {}) {
@@ -164,9 +170,10 @@ describe('Milestone 6 public browser families and tab ownership', () => {
       });
       socket.emit('playerAction', { protocolVersion: 1, roomId, commandId, actionId, ...data }); await result;
     }
-    for (const [session, socket] of [[a, p1], [b, p2]] as const) {
-      const rock = room().players[session.playerId].hand.find(card => card.blueprint.id === 'rock')!; await action(socket, 'rpsPlay', { cardUuid: rock.uuid });
-    }
+    p1.emit('submitRps', { protocolVersion: 1, roomId, pick: 'rock' });
+    await vi.waitFor(() => expect(application.runtime.lobbyView(roomId, a.playerId)?.myPick).toBe('rock'));
+    p2.emit('submitRps', { protocolVersion: 1, roomId, pick: 'rock' });
+    await vi.waitFor(() => expect(room().status).toBe('playing'));
     expect(room().status).toBe('playing');
     const actor = () => room().priorityPlayerId === a.playerId ? p1 : p2;
     for (let i = 0; room().phase !== 'stateMainPhase' && i < 12; i++) await action(actor(), 'pass_priority');
@@ -174,7 +181,7 @@ describe('Milestone 6 public browser families and tab ownership', () => {
     const initialTurn = room().turnNumber!, active = room().activeTurnPlayerId;
     const land = room().players[active].hand.find(card => card.blueprint.id === 'land-red')!;
     await action(active === a.playerId ? p1 : p2, 'play_land', { cardUuid: land.uuid, zoneRevision: land.state.zoneRevision ?? 0 });
-    expect((await builder.save(undefined, { ...deck, name: 'Edited while playing' }, saved.id)).name).toBe('Edited while playing');
+    expect((await builder.save({ ...deck, name: 'Edited while playing' }, saved.id)).name).toBe('Edited while playing');
     expect((await web.client.me()).session?.sessionId).toBe(identity.session?.sessionId);
     expect(application.auth.sessions.validate(a.token)).toBeDefined(); expect(p1.connected).toBe(true);
     expect((await verifyRoomResume(roomId, a, undefined, (input, init) => fetch(url + input, init))).playerId).toBe(a.playerId);
@@ -184,7 +191,7 @@ describe('Milestone 6 public browser families and tab ownership', () => {
       else await action(actor(), 'pass_priority');
     }
     expect(room().turnNumber).toBe(initialTurn + 1); expect(web.headers).toHaveLength(1);
-    expect(room().setup!.playerDecks![a.playerId]).toHaveLength(60);
+    expect(room().setup).not.toHaveProperty('playerDecks');
   });
 
   it('uses separate instance identity/cookie names and rejects live credentials in a lab instance', async () => {

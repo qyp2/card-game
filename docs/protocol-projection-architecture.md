@@ -2,7 +2,7 @@
 
 **Date:** 26 October 2026. **Scope:** platform Milestone 1.
 
-This supplements [ARCHITECTURE.md](../ARCHITECTURE.md) and the [workspace supplement](workspace-architecture.md). The [implementation ledger](milestone-1-implementation.md) records Milestone 1; its [completion report](phase-1-status-2026-10-26.md) records historical verification. Milestone 2 now connects [scoped sessions and authenticated admin access](authentication-architecture.md).
+This supplements [ARCHITECTURE.md](../ARCHITECTURE.md) and the [workspace supplement](workspace-architecture.md). Scoped sessions and authenticated admin access are described in [authentication architecture](authentication-architecture.md).
 
 ## Requirements and ownership
 
@@ -29,7 +29,7 @@ flowchart LR
 
 `buildPlayerView(room, viewerId)` verifies membership and builds an allowlisted aggregate. `card-view.ts` resolves effective characteristics, controller, mana display and combat candidates. `target-groups.ts` uses authoritative structural and permission checks; the client only selects supplied references. Numeric announcements, alternatives and modes use the engine's choice machinery. Target references retain zone revisions. An unsent client draft drops targets whose legality or incarnation changes.
 
-`reveal-policy.ts` owns audience decisions. Public stack spells and retained battlefield sources remain displayable; a private source stays hidden. Retained source displays use the engine's last-known information without sending the snapshot's rule internals. An opponent's RPS play remains hidden until the round resolves. Public card action lists and eligibility flags can differ by viewer; equality between two entire views is therefore not a synchronization invariant.
+`reveal-policy.ts` owns audience decisions. Public stack spells and retained battlefield sources remain displayable; a private source stays hidden. Retained source displays use the engine's last-known information without sending the snapshot's rule internals. The lobby snapshot envelope contains the viewer's pick and only an opponent-ready flag; the match-start notification reveals both picks after the round resolves. Public card action lists and eligibility flags can differ by viewer; equality between two entire views is therefore not a synchronization invariant.
 
 `delta-projector.ts` compares projected before/after aggregates. Changes currently replace changed top-level fields. Removed optional fields receive explicit removals. Raw mutation paths, old values and event batches never become wire changes. Internal `StateDelta` records remain available to server replay/diagnostics. Correctness is established by applying each viewer's deltas and comparing the result with a fresh projection for that viewer.
 

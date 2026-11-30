@@ -15,6 +15,7 @@
 
 /** The closed set of known player action IDs. */
 export const ACTION_IDS = {
+  concede: 'concede',
   castSpell: 'cast_spell',
   playLand: 'play_land',
   activateAbility: 'activate_ability',
@@ -26,7 +27,6 @@ export const ACTION_IDS = {
   endTurn: 'end_turn',
   passPriority: 'pass_priority',
   resolveStack: 'resolve_stack',
-  rpsPlay: 'rpsPlay',
 } as const;
 
 /** Union of the known action IDs — a closed set. */
@@ -40,6 +40,7 @@ export type ActionIdOrAbility = ActionId;
 
 /** Human-readable display labels for the known action IDs (used by GameLog). */
 export const ACTION_ID_LABELS: Record<ActionId, string> = {
+  [ACTION_IDS.concede]: 'Concede',
   [ACTION_IDS.castSpell]: 'Cast spell',
   [ACTION_IDS.playLand]: 'Play land',
   [ACTION_IDS.activateAbility]: 'Activate ability',
@@ -51,5 +52,9 @@ export const ACTION_ID_LABELS: Record<ActionId, string> = {
   [ACTION_IDS.endTurn]: 'End turn',
   [ACTION_IDS.passPriority]: 'Pass priority',
   [ACTION_IDS.resolveStack]: 'Resolve stack',
-  [ACTION_IDS.rpsPlay]: 'RPS play',
 };
+
+/** Candidates for a combat declaration; the engine validates the complete assignment. */
+export type CombatDeclarationInput =
+  | { actionId: 'declare_attackers'; attackerUuids: string[] }
+  | { actionId: 'declare_blockers'; attackerUuids: string[]; blockerUuids: string[] };

@@ -1,10 +1,10 @@
 import { create } from 'zustand';
 import { PROTOCOL_VERSION } from '@card-game/protocol';
 import { legalTarget, refreshTargeting } from '../targeting';
-import type { PlayerView, PlayerId } from '@card-game/protocol';
+import type { PlayerView, PlayerId, SnapshotMessage } from '@card-game/protocol';
 import type { CardView } from '@card-game/protocol';
 import type { Phase } from '@card-game/protocol';
-import type { ViewDelta } from '@card-game/protocol';
+import type { DamageImpactView, ViewDelta } from '@card-game/protocol';
 import type { ActionOption } from '@card-game/protocol';
 import type { TargetPointer, TargetGroupView as TargetGroupDefinition } from '@card-game/protocol';
 type TargetingDefinition = TargetGroupDefinition['targeting'];
@@ -18,6 +18,7 @@ import { clientFlags as gameConfig } from '../config';
 import { declarationPlayer, PHASE_LABELS } from '@card-game/protocol';
 import { battlefieldCardLabel } from '../card-label';
 import { describeStackObject } from '../stack-description';
+import { readGameLog, writeGameLog, clearGameLogs, GAME_LOG_LIMIT } from '../game-log-storage';
 
 export interface ContextMenuState {
   choosePayment?: boolean;
@@ -46,6 +47,13 @@ interface GameStore {
   roomId: string | null;
   lastSeq: number;
   myPlayerId: string | null;
+  roomSync: 'waiting' | 'live' | 'offline' | 'recovering' | 'sync-failed';
+  matchPaused: boolean;
+  viewUpdate: 'snapshot' | 'delta';
+  lastImpacts?: DamageImpactView[];
+  testContext: SnapshotMessage['testContext'];
+  openingResult?: { firstPlayerId: string; picks: readonly [string, string] };
+  lobbyRps?: SnapshotMessage['lobbyRps'];
 
   // UI state (client-only)
   contextMenu: ContextMenuState | null;
@@ -55,10 +63,12 @@ interface GameStore {
   log: { seq: number; action?: string; playerId?: string; commandId?: string; summary?: string; changes: number }[];
   combatSelection: CombatSelection;
   combatNotification: string | null;
+  autoPass: { enabled: boolean; passAt: number | null; untilTurn?: number };
+  opponentConnected?: boolean;
 
   // Actions
-  applyDelta: (delta: ViewDelta) => void;
-  setRoom: (room: PlayerView, seq?: number) => void;
+  applyDelta: (delta: ViewDelta) => 'applied' | 'ignored' | 'gap';
+  setRoom: (room: PlayerView, seq?: number, testContext?: SnapshotMessage['testContext'], lobbyRps?: SnapshotMessage['lobbyRps']) => void;
   setRoomId: (id: string) => void;
   setMyPlayerId: (id: string) => void;
   clearSession: () => void;
@@ -83,6 +93,10 @@ export const useGameStore = create<GameStore>((set, get) => ({
   roomId: null,
   lastSeq: 0,
   myPlayerId: null,
+  roomSync: 'waiting',
+  matchPaused: false,
+  viewUpdate: 'snapshot',
+  testContext: undefined, lobbyRps: undefined, openingResult: undefined,
   contextMenu: null,
   targeting: null,
   pendingCard: null,
@@ -90,12 +104,13 @@ export const useGameStore = create<GameStore>((set, get) => ({
   log: [],
   combatSelection: EMPTY_COMBAT_SELECTION,
   combatNotification: null,
+  autoPass: { enabled: false, passAt: null },
 
   applyDelta: (delta) => {
     const current = get().room;
-    if (!current) return;
-    if (delta.protocolVersion !== PROTOCOL_VERSION || delta.roomId !== current.roomId || delta.viewerId !== current.viewerId || delta.seq <= get().lastSeq) return;
-    if (delta.seq !== get().lastSeq + 1) { set({ error: 'Game updates arrived out of order. Reconnect to restore the board.' }); return; }
+    if (!current || delta.protocolVersion !== PROTOCOL_VERSION || delta.roomId !== current.roomId ||
+        delta.viewerId !== current.viewerId || delta.seq <= get().lastSeq) return 'ignored';
+    if (delta.seq !== get().lastSeq + 1) return 'gap';
 
     const nextRoom = applyDeltaChanges(current, delta.changes);
     const summaries: string[] = delta.notifications?.map(notification => notification.summary) ?? [];
@@ -125,6 +140,10 @@ export const useGameStore = create<GameStore>((set, get) => ({
       if (player.life !== current.players[id]?.life) summaries.push(owner + ' life: ' + player.life);
       if (JSON.stringify(player.mana) !== JSON.stringify(current.players[id]?.mana)) summaries.push(owner + ' mana: ' + (Object.entries(player.mana).filter(([, value]) => value > 0).map(([color, value]) => `${color}:${value}`).join(' ') || 'none'));
     }
+    if (nextRoom.outcome && !current.outcome) {
+      const conceded = nextRoom.outcome.losses.find(loss => loss.reason === 'concede');
+      summaries.push(conceded ? (conceded.playerId === get().myPlayerId ? 'You conceded' : 'Opponent conceded') : 'Game over');
+    }
     const summary = summaries.join(' · ') || 'State updated';
     if (gameConfig.logging.actions) clientLogger.info('delta:applied', summary, {
       roomId: delta.roomId, commandId: delta.commandId, action: delta.action, seq: delta.seq,
@@ -148,8 +167,10 @@ export const useGameStore = create<GameStore>((set, get) => ({
     }
 
     set((state) => ({
-      room: nextRoom,
+      room: nextRoom, openingResult: undefined,
       lastSeq: delta.seq,
+      viewUpdate: 'delta',
+      lastImpacts: delta.impacts,
       targeting: refreshTargeting(get().targeting, nextRoom),
       combatSelection: reconciled,
       log: [
@@ -162,36 +183,55 @@ export const useGameStore = create<GameStore>((set, get) => ({
           summary,
           changes: delta.changes.length,
         },
-      ].slice(-100), // keep last 100 entries
+      ].slice(-GAME_LOG_LIMIT),
     }));
+    writeGameLog(nextRoom.roomId, nextRoom.viewerId, get().log);
+    return 'applied';
   },
 
-  setRoom: (room, seq = 0) => {
+  setRoom: (room, seq = 0, testContext, lobbyRps) => {
     if (room.protocolVersion !== PROTOCOL_VERSION) return;
     if (gameConfig.logging.actions) clientLogger.info('snapshot:applied', 'Room restored', { roomId: room.roomId, phase: room.phase, stack: room.stack.length, choiceId: (room.pendingChoice && room.pendingChoice.kind !== 'waiting' ? room.pendingChoice.id : undefined) });
     // Full restoration owns the board; an unsent local declaration is not part
     // of the snapshot. Committed combat remains on room.combat.
-    set({ room, lastSeq: seq, targeting: null, contextMenu: null, pendingCard: null, combatSelection: EMPTY_COMBAT_SELECTION, combatNotification: null });
+    const log = get().room?.roomId === room.roomId && get().room?.viewerId === room.viewerId && get().log.length
+      ? get().log.filter(entry => entry.seq <= seq) : readGameLog(room.roomId, room.viewerId, seq);
+    set({ room, log, lastSeq: seq, roomSync: 'live', viewUpdate: 'snapshot', testContext, lobbyRps, openingResult: undefined, lastImpacts: undefined,
+      targeting: null, contextMenu: null, pendingCard: null, combatSelection: EMPTY_COMBAT_SELECTION, combatNotification: null });
   },
 
   setRoomId: (id) => {
     setStoredRoomId(id);
-    set({ roomId: id });
+    if (id !== get().roomId) set({
+      roomId: id, room: null, lastSeq: 0, roomSync: 'waiting', viewUpdate: 'snapshot', testContext: undefined, lobbyRps: undefined, openingResult: undefined,
+      opponentConnected: undefined, matchPaused: false,
+      log: [], lastImpacts: undefined, autoPass: { enabled: false, passAt: null },
+    });
   },
   setMyPlayerId: (id) => set({ myPlayerId: id }),
 
   clearSession: () => {
     clearStoredRoomId();
+    clearGameLogs();
     set({
       room: null,
       roomId: null,
       lastSeq: 0,
+      roomSync: 'waiting',
+      matchPaused: false,
+      viewUpdate: 'snapshot',
+      lastImpacts: undefined,
+      testContext: undefined, lobbyRps: undefined, openingResult: undefined,
       myPlayerId: null,
       contextMenu: null,
       targeting: null,
       pendingCard: null,
       error: null,
       log: [],
+      combatSelection: EMPTY_COMBAT_SELECTION,
+      combatNotification: null,
+      autoPass: { enabled: false, passAt: null },
+      opponentConnected: undefined,
     });
   },
 
@@ -372,17 +412,6 @@ export function selectIsMyTurn(state: GameStore): boolean {
 
 export function selectCurrentPhase(state: GameStore): Phase | null {
   return state.room?.phase ?? null;
-}
-
-export function selectRpsWaitingForOpponent(state: GameStore): boolean {
-  const { room, myPlayerId } = state;
-  if (!room || !myPlayerId) return false;
-  if (room.status !== 'RPS') return false;
-  const opponentId = selectOpponentId(state);
-  if (!opponentId) return false;
-  const myChoice = room.rpsState.playedCards[myPlayerId];
-  const oppChoice = room.rpsState.playedCards[opponentId];
-  return Boolean(myChoice) && !oppChoice;
 }
 
 /**

@@ -28,7 +28,7 @@ describe('pending choice controls', () => {
   it('carries explicit payment from the existing spell option into local targeting', () => {
     const room = createTestRoom(); const card = room.players.player1.hand[0];
     card.targetGroups.cast_spell = [{ id: 'effect-0', targeting: { type: 'player', required: true }, legalTargets: [{ targetType: 'player', playerId: 'player2' }] }];
-    useGameStore.setState({ room, roomId: 'room', myPlayerId: 'player1', targeting: null, contextMenu: { x: 0, y: 0, cardUuid: card.uuid, zone: 'hand', options: [{ actionId: 'cast_spell', label: 'Cast spell' }] } });
+    useGameStore.setState({ room, roomId: 'room', myPlayerId: 'player1', targeting: null, contextMenu: { x: 0, y: 0, cardUuid: card.uuid, zone: 'hand', options: [{ actionId: 'cast_spell', label: 'Cast spell', nextInput: 'targets' }] } });
     let tree!: ReactElement<any>;
     renderToStaticMarkup(createElement(() => { tree = ContextMenu()!; return null; }));
     const menu = tree.props.children;
@@ -59,7 +59,9 @@ describe('pending choice controls', () => {
     card.manaCost = '{X}';
     useGameStore.setState({ room, myPlayerId: 'player1' });
     const html = renderToStaticMarkup(createElement(CardComponent, { card, zone: 'hand' }));
-    expect(html).toContain('{X}'); expect(html).not.toContain('[object Object]');
+    /* `X` is not a colour rune, so it prints as a generic icon rather than raw braces. */
+    expect(html).toContain('<span class="mana-icon" data-color="generic">X</span>');
+    expect(html).not.toContain('[object Object]');
   });
   it('renders an announced number, keeps blank distinct from zero and submits a scalar', () => {
     const numeric = { id: 'number-request', playerId: 'player1', kind: 'number' as const, prompt: 'Choose X', range: { min: 0, max: 5 },
@@ -75,6 +77,36 @@ describe('pending choice controls', () => {
     confirm.props.onClick(); expect(onAnswer).toHaveBeenCalledWith({ choiceId: 'number-request', number: 0 });
     for (const numberText of ['1.5', '6', '-1']) expect(renderToStaticMarkup(createElement(ChoiceForm, { ...props, numberText }))).toContain('disabled');
   });
+  it('disables a second choice from the same printed-name group', () => {
+    const search = { ...choice, kind: 'search' as const, min: 0, max: 2, options: [
+      { id: 'a', label: 'First copy', distinctGroup: 'same' },
+      { id: 'b', label: 'Second copy', distinctGroup: 'same' },
+      { id: 'c', label: 'Other name', distinctGroup: 'other' },
+    ] };
+    const markup = (selected: string[]) => renderToStaticMarkup(createElement(ChoiceForm, {
+      choice: search, selected, allocations: {}, onSelection: vi.fn(), onAllocation: vi.fn(), onAnswer: vi.fn(),
+    }));
+    expect(markup(['a'])).toMatch(/<button[^>]*disabled[^>]*>Second copy<\/button>/);
+    expect(markup(['a', 'b'])).toContain('data-action="confirm" disabled');
+    expect(markup(['a', 'c'])).not.toContain('data-action="confirm" disabled');
+  });
+
+  it('presents visible search results as cards while retaining text for hidden options', () => {
+    const card = createTestRoom().players.player1.hand[0];
+    const search = { ...choice, kind: 'search' as const, options: [
+      { id: 'visible', label: card.name, card },
+      { id: 'hidden', label: 'Hidden card' },
+    ] };
+    const html = renderToStaticMarkup(createElement(ChoiceForm, {
+      choice: search, selected: ['visible'], allocations: {}, onSelection: vi.fn(), onAllocation: vi.fn(), onAnswer: vi.fn(),
+    }));
+    expect(html).toContain('class="card-tray-scroll"');
+    expect(html).toContain('class="card-top"');
+    expect(html).not.toContain('card-rules');
+    expect(html).toContain('aria-pressed="true"');
+    expect(html).toContain('>Hidden card</button>');
+  });
+
   it('numbers an ordered subset and submits its top-to-bottom sequence', () => {
     const ordered = { ...choice, kind: 'ordering' as const, prompt: 'Choose 2 cards in top-to-bottom order', min: 2, max: 2,
       options: ['a', 'b', 'c'].map(id => ({ id, label: `Card ${id}`, value: { targetType: 'card', cardUuid: id, zone: 'library', zoneRevision: 0 } })) };

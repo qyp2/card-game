@@ -1,4 +1,4 @@
-import { AuthErrorSchema, AuthResponseSchema, BrowserIdentitySchema, PlatformResponseSchema, RoomResumeResponseSchema, DeckValidationErrorSchema, PROTOCOL_VERSION, type BrowserIdentity, type AuthResponse, type PlatformInfo } from '@card-game/protocol';
+import { AuthErrorSchema, AuthResponseSchema, BrowserIdentitySchema, CatalogResponseSchema, PlatformResponseSchema, RoomResumeResponseSchema, DeckValidationErrorSchema, PROTOCOL_VERSION, type BrowserIdentity, type AuthResponse, type CatalogCard, type PlatformInfo } from '@card-game/protocol';
 export class PublicApiError extends Error { constructor(message: string, readonly status: number) { super(message); } }
 
 /** No credential storage/bridge: the host-only HttpOnly cookie is managed by the browser. */
@@ -11,7 +11,7 @@ export class PublicSessionClient {
   constructor(private readonly fetcher: typeof fetch = (...args) => fetch(...args)) {}
   invalidate(): void { this.generation++; this.csrf = null; this.identityRevision = ++this.readRevision; this.identity = { protocolVersion: PROTOCOL_VERSION, session: null, csrf: null }; }
   async request(path: string, options: { method?: string; body?: unknown; token?: string; signal?: AbortSignal; anonymous?: boolean } = {}): Promise<unknown> {
-    if (!/^\/api\/(?:browser(?:\/|$)|decks(?:\/|\?|$)|cards(?:\?|$)|platform$)/.test(path) || /[\\\r\n]/.test(path)) throw new Error('Invalid public API destination.');
+    if (!/^\/api\/(?:browser(?:\/|$)|decks(?:\/|\?|$)|cards(?:\?|$)|platform$|lab\/operator\/rooms(?:\/[0-9a-f-]{36}(?:\/resume)?)?$)/.test(path) || /[\\\r\n]/.test(path)) throw new Error('Invalid public API destination.');
     const normalized = new URL(path, 'https://public.invalid');
     if (normalized.pathname + normalized.search !== path || /(?:^|\/)\.{1,2}(?:\/|$)/.test(path) || /%2e|%2f|%5c/i.test(path)) throw new Error('Invalid public API destination.');
     const method = options.method ?? 'GET', write = !['GET', 'HEAD'].includes(method);
@@ -50,6 +50,17 @@ export class PublicSessionClient {
     finally { this.invalidate(); }
   }
   async platform(signal?: AbortSignal): Promise<PlatformInfo> { return PlatformResponseSchema.parse(await this.request('/api/platform', { signal })); }
+  async catalog(limit: number, signal?: AbortSignal): Promise<CatalogCard[]> {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new RangeError('Catalog page size must be between 1 and 100.');
+    const cards: CatalogCard[] = [], seen = new Set<string>();
+    for (let offset = 0; offset < 10000; offset += limit) {
+      const page = CatalogResponseSchema.parse(await this.request(`/api/cards?offset=${offset}&limit=${limit}`, { signal }));
+      if (page.offset !== offset || page.limit !== limit || page.total > 10000 || page.cards.length !== Math.min(limit, Math.max(0, page.total - offset))) throw new Error('Incompatible catalog pagination. Reload to retry.');
+      for (const card of page.cards) { if (seen.has(card.id)) throw new Error('Duplicate catalog identity. Reload to retry.'); seen.add(card.id); cards.push(card); }
+      if (offset + limit >= page.total) return cards;
+    }
+    throw new Error('Catalog is too large.');
+  }
 }
 export const publicSession = new PublicSessionClient();
 
@@ -64,9 +75,14 @@ export async function verifyRoomResume(roomId: string, session: AuthResponse, si
 }
 
 export type PublicRoute = { kind: 'home' | 'play' } | { kind: 'room'; roomId: string } | { kind: 'invalid' };
-export function resolvePublicRoute(pathname: string): PublicRoute {
+export function resolvePublicRoute(pathname: string, search = '', storedRoomId?: string | null): PublicRoute {
+  if (pathname === '/') {
+    if (new URLSearchParams(search).has('deckId')) return { kind: 'play' };
+    if (storedRoomId && /^[A-Za-z0-9_-]{1,128}$/.test(storedRoomId)) return { kind: 'room', roomId: storedRoomId };
+    return { kind: 'home' };
+  }
   if (pathname === '/home' || pathname === '/home/') return { kind: 'home' };
-  if (['/', '/play', '/play/'].includes(pathname)) return { kind: 'play' };
+  if (['/play', '/play/'].includes(pathname)) return { kind: 'play' };
   const match = /^\/play\/rooms\/([^/]+)\/?$/.exec(pathname);
   if (match) {
     try { const id = decodeURIComponent(match[1]); if (/^[A-Za-z0-9_-]{1,128}$/.test(id)) return { kind: 'room', roomId: id }; } catch { /* Invalid encoding. */ }

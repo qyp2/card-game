@@ -3,8 +3,17 @@
  * Stack and target typing for resolving card actions and abilities.
  */
 
-import type { CardType, CardZone, ManaCost, CardInstance, CardSnapshot, ActivatedAbility, TriggeredAbility } from './card.types';
+import type {
+  CardType,
+  CardZone,
+  ManaCost,
+  CardInstance,
+  CardSnapshot,
+  ActivatedAbility,
+  TriggeredAbility,
+} from './card.types';
 import type { GameRoom } from './game.room.types';
+import type { CardFilter, RelativePlayer } from './card-query.types';
 
 // ============================================================================
 // 1. Registry Key Types
@@ -27,48 +36,63 @@ export type TargetType = 'self' | 'player' | 'card' | 'permanent' | 'spell' | 's
 // 3. Cost and Condition Definitions
 // ============================================================================
 
+export interface MaterialDestructionCost {
+  filter: import('./card-query.types').CardFilter;
+  manaValueGreaterThan: number;
+}
+
+export interface MaterialExileCost {
+  filter: import('./card-query.types').CardFilter;
+  count: number;
+}
+export type MaterialPaymentCost = MaterialDestructionCost | MaterialExileCost;
+
 export interface ActionCost {
-    mana?: ManaCost;
-    /** Presence identifies loyalty activation; it is not a mana ability. */
-    loyalty?: number;
-    tap?: boolean;
-    untap?: boolean;
-    life?: number;
-    discard?: number;
-    /** Discard this source from its owner's hand as payment, before resolution. */
-    discardSelf?: boolean;
-    sacrifice?: boolean;
+  destroyMaterials?: MaterialDestructionCost;
+  exileMaterials?: MaterialExileCost;
+  removeCounters?: import('./counter-cost.types').CounterRemovalCost[];
+  mana?: ManaCost;
+  /** Presence identifies loyalty activation; it is not a mana ability. */
+  loyalty?: number;
+  tap?: boolean;
+  untap?: boolean;
+  life?: number;
+  discard?: number;
+  /** Discard this source from its owner's hand as payment, before resolution. */
+  discardSelf?: boolean;
+  sacrifice?: boolean;
 }
 
 /** Authored generic requirements become concrete before payment planning. */
 export type AuthoredActionCost = Omit<ActionCost, 'mana'> & {
-    mana?: Omit<ManaCost, 'generic'> & { generic?: import('./numeric-value.types').NumericValue };
+  mana?: Omit<ManaCost, 'generic'> & { generic?: import('./numeric-value.types').NumericValue };
 };
 
 /** Each alternative replaces the complete base cost; the extra applies to all routes. */
 export interface CostRoutes {
-    alternativeCosts?: { id: string; label: string; cost: AuthoredActionCost }[];
-    additionalCost?: AuthoredActionCost;
+  alternativeCosts?: { id: string; label: string; cost: AuthoredActionCost }[];
+  additionalCost?: AuthoredActionCost;
 }
 export type CostRouteSelection = { kind: 'base' } | { kind: 'alternative'; id: string };
 
 export interface ActionCondition {
-    zoneCheck?: {
-        zone: CardZone[];
-        ownedBy: 'self' | 'opponent' | 'any';
-        cardType?: CardType;
-        cardId?: string;
-        minCount?: number;
-    };
-    /** Open string for extensibility — new flags added without type changes */
-    globalFlag?: string;
+  zoneCheck?: {
+    zone: CardZone[];
+    ownedBy: 'self' | 'opponent' | 'any';
+    cardType?: CardType;
+    cardId?: string;
+    minCount?: number;
+    filter?: CardFilter;
+  };
 }
 
 export interface ActionRequirements extends CostRoutes {
-    allowedZones: CardZone[];
-    speed: 'instant' | 'sorcery';
-    cost?: AuthoredActionCost;
-    condition?: ActionCondition;
+  usage?: import('../rules/schema/contracts').FixedUseOnCommit;
+  allowedZones: CardZone[];
+  allowedPhases?: import('./game.state.types').Phase[];
+  speed: 'instant' | 'sorcery';
+  cost?: AuthoredActionCost;
+  condition?: ActionCondition;
 }
 
 // ============================================================================
@@ -76,24 +100,24 @@ export interface ActionRequirements extends CostRoutes {
 // ============================================================================
 
 export interface TargetPointer {
-    zoneRevision?: number;
-    targetType: TargetType;
-    controllerId?: string;
-    playerId?: string;
-    cardUuid?: string;
-    cardId?: string;
-    zone?: string;
-    stackUuid?: string;
-    required?: boolean;
-    index?: number;
-    metadata?: Record<string, any>;
-    // "all matching" expansion (anthem/AOE) — set by buildStackEffects when
-    // the TargetingDefinition has `all: true`. Expanded into concrete
-    // cardUuid targets at resolve time by expandTargets().
-    all?: boolean;
-    cardTypes?: string[];
-    subTypes?: string[];
-    controller?: 'self' | 'opponent' | 'any';
+  zoneRevision?: number;
+  targetType: TargetType;
+  controllerId?: string;
+  playerId?: string;
+  cardUuid?: string;
+  cardId?: string;
+  zone?: string;
+  stackUuid?: string;
+  required?: boolean;
+  index?: number;
+  metadata?: Record<string, any>;
+  // "all matching" expansion (anthem/AOE) — set by buildStackEffects when
+  // the TargetingDefinition has `all: true`. Expanded into concrete
+  // cardUuid targets at resolve time by expandTargets().
+  all?: boolean;
+  cardTypes?: string[];
+  subTypes?: string[];
+  controller?: 'self' | 'opponent' | 'any';
 }
 
 // ============================================================================
@@ -113,17 +137,21 @@ export interface TargetPointer {
  * A single effect within a stack item. Carries its own targets locked at cast time.
  */
 export interface StackEffect {
+  onKill?: { destination: 'exile' };
+  instructionId?: string;
+  recordResult?: import('./resolution-result.types').CardResultDefinition;
+  condition?: import('./rule.types').RuleCondition;
   recordOutcome?: OutcomeDefinition;
   requiresOutcome?: string;
   choice?: EffectChoice;
   targetGroup?: string;
-  action: string;                    // primitive name, e.g. 'MODIFY_STATS'
-  params: Record<string, unknown>;   // snapshot values locked at propose time
-  dynamicParams?: Record<string, unknown>;  // values computed at resolve time (e.g., current power)
-  tags: string[];                    // e.g. ['damage']
-  targets: TargetPointer[];          // locked-in targets chosen at cast time
-  targeting?: TargetingDefinition;   // the targeting definition this effect was built from
-  fizzled?: boolean;                 // set at resolve time when required targets all became illegal (CR 114.5)
+  action: string; // primitive name, e.g. 'MODIFY_STATS'
+  params: Record<string, unknown>; // snapshot values locked at propose time
+  dynamicParams?: Record<string, unknown>; // values computed at resolve time (e.g., current power)
+  tags: string[]; // e.g. ['damage']
+  targets: TargetPointer[]; // locked-in targets chosen at cast time
+  targeting?: TargetingDefinition; // the targeting definition this effect was built from
+  fizzled?: boolean; // set at resolve time when required targets all became illegal (CR 114.5)
 }
 
 /**
@@ -136,29 +164,25 @@ export type TargetValidator = (room: GameRoom, target: TargetPointer, effect: St
 // 6. Card Definition Types (for authored card JSON)
 // ============================================================================
 
-export interface TargetingDefinition {
-  summonKind?: 'cast' | 'effect';
+export interface TargetingDefinition extends CardFilter {
   /** Compare current resolved maximum health minus marked damage among matching battlefield cards. */
   extrema?: { field: 'remainingHealth'; order: 'min' };
-  /** Bounds for one named counter; an absent counter has total zero. */
-  counter?: { type: string; min?: number; max?: number };
   stackTypes?: StackItemType[];
   type: 'player' | 'permanent' | 'spell' | 'stack' | 'card' | 'self' | 'any';
   zones?: CardZone[];
-  power?: { min?: number; max?: number };
-  toughness?: { min?: number; max?: number };
-  cardTypes?: string[];
-  subTypes?: string[];           // filter by subtype (e.g. ['Servant'])
-  controller?: 'self' | 'opponent' | 'any';
   required: boolean;
   minTargets?: number;
   maxTargets?: number;
-  all?: boolean;                 // "all matching" mode (anthem/AOE) — expanded at resolve time
+  all?: boolean; // "all matching" mode (anthem/AOE) — expanded at resolve time
   /** Self effects default to the controller; permanent buffs can select the source. */
-  subject?: 'controller' | 'source';
+  subject?: 'controller' | 'source' | 'event_card';
 }
 
 export interface EffectDefinition {
+  onKill?: { destination: 'exile' };
+  instructionId?: string;
+  recordResult?: import('./resolution-result.types').CardResultDefinition;
+  condition?: import('./rule.types').RuleCondition;
   /** Resolution-local boolean; only actual committed destruction/discard counts. */
   recordOutcome?: OutcomeDefinition;
   requiresOutcome?: string;
@@ -185,11 +209,11 @@ export interface SpellStackObject {
   readonly uuid: string;
   readonly type: 'spell';
   readonly controllerId: string;
-  readonly source: CardInstance;   // the card ON the stack
+  readonly source: CardInstance; // the card ON the stack
   readonly effects: StackEffect[]; // resolves in order
   readonly timestamp?: number;
-  countered: boolean;              // set true if countered; effects skipped on resolution
-  fizzled?: boolean;               // set true at resolve time when all required targets became illegal (CR 114.5)
+  countered: boolean; // set true if countered; effects skipped on resolution
+  fizzled?: boolean; // set true at resolve time when all required targets became illegal (CR 114.5)
 }
 
 /**
@@ -203,12 +227,21 @@ export interface ActivatedStackObject {
   readonly uuid: string;
   readonly type: 'activated';
   readonly controllerId: string;
-  readonly source: CardInstance;   // the permanent (stays on battlefield)
-  readonly ability: ActivatedAbility;  // the ability being activated
+  readonly source: CardInstance; // retained listener incarnation
+  readonly ability: ActivatedAbility; // the ability being activated
   readonly effects: StackEffect[]; // resolves in order
   readonly timestamp?: number;
   countered: boolean;
   fizzled?: boolean;
+}
+
+/** Stable event-subject identity without retaining another whole room. */
+export interface TriggerSubject {
+  cardUuid: string;
+  zone: CardInstance['state']['zone'];
+  zoneRevision: number;
+  ownerId: string;
+  controllerId: string;
 }
 
 /**
@@ -221,7 +254,10 @@ export interface ActivatedStackObject {
  * live game state is not a reliable substitute for the event that fired.
  */
 export interface TriggeringEvent {
+  cause?: import('./change-cause.types').ChangeCause;
   eventId: string;
+  /** Event subject identity is separate from the listener and the cause. */
+  subject?: { before?: TriggerSubject; after?: TriggerSubject };
   payload: Record<string, unknown>;
   eventUuid?: string;
   batchId?: string;
@@ -229,20 +265,24 @@ export interface TriggeringEvent {
 }
 
 /**
- * A triggered ability (CR 603). Source is a permanent already on the battlefield.
+ * A triggered ability. Source is the listener incarnation that observed the event.
  * `ability` is optional to support the legacy `onEnterEffects` path, which has
- * no TriggeredAbility wrapper. Carried for future consumption (duration, fizzle,
- * cost verification) — not yet read by the resolution pipeline.
+ * no TriggeredAbility wrapper. The definition supports modes, target preparation,
+ * usage accounting and resolution-time condition checks.
  */
 export interface TriggeredStackObject {
+  /** Event/listener incarnation/ability identity; deduplicates pending delivery. */
+  readonly triggerKey?: string;
+  /** Identical copies of one trigger need no relative ordering choice. */
+  readonly repeatGroupId?: string;
   readonly immediate?: boolean;
   readonly sourceInfo?: CardSnapshot;
   readonly targetGroups?: StackTargetGroup[];
   readonly uuid: string;
   readonly type: 'triggered';
   readonly controllerId: string;
-  readonly source: CardInstance;   // the permanent (stays on battlefield)
-  readonly ability?: TriggeredAbility;  // the ability that triggered (optional for legacy path)
+  readonly source: CardInstance; // retained listener incarnation
+  readonly ability?: TriggeredAbility; // the ability that triggered (optional for legacy path)
   readonly effects: StackEffect[]; // resolves in order
   /** The event that caused this trigger (last-known info for resolve time). */
   readonly triggeringEvent?: TriggeringEvent;
@@ -252,23 +292,66 @@ export interface TriggeredStackObject {
 }
 
 /** Exact cards exposed by this resolution; expires with its continuation. */
-export interface ResolutionReveal { cards: CardInstance[]; sourceInfo: CardSnapshot; controllerId: string }
-export interface OutcomeDefinition { name: string; kind: 'destroyed' | 'discarded' }
-export interface OutcomeProbe extends OutcomeDefinition { cards: { cardUuid: string; zoneRevision: number }[] }
+export interface ResolutionReveal {
+  cards: CardInstance[];
+  snapshots?: CardSnapshot[];
+  sourceInfo: CardSnapshot;
+  controllerId: string;
+}
+export interface OutcomeDefinition {
+  name: string;
+  kind: 'destroyed' | 'discarded' | 'killed' | 'deployed';
+  minimum?: number;
+}
+export interface OutcomeProbe extends OutcomeDefinition {
+  cards: { cardUuid: string; zoneRevision: number }[];
+}
 export type StackObject = (SpellStackObject | ActivatedStackObject | TriggeredStackObject) & {
+  resolutionResults?: import('./resolution-result.types').ResolutionCardResults;
   resolutionReveals?: ResolutionReveal[];
   resolutionOutcomes?: Record<string, boolean>;
 };
 
-export interface TargetGroupDefinition { id: string; targeting: TargetingDefinition }
-export interface StackTargetGroup extends TargetGroupDefinition { targets: TargetPointer[] }
+export interface TargetGroupDefinition {
+  id: string;
+  targeting: TargetingDefinition;
+}
+export interface StackTargetGroup extends TargetGroupDefinition {
+  targets: TargetPointer[];
+}
 
-export interface ModeDefinition { id: string; label: string; castSpeed?: ActionSpeed; effects: EffectDefinition[] }
+export interface ModeDefinition {
+  id: string;
+  label: string;
+  castSpeed?: ActionSpeed;
+  effects: EffectDefinition[];
+}
+export interface ResolutionOption extends ModeDefinition {
+  usage?: import('../rules/schema/contracts').FixedUseOnCommit;
+}
 export type EffectChoice =
   | { kind: 'optional'; prompt?: string }
   | { kind: 'discard'; prompt?: string }
-  | { kind: 'options' | 'ordering'; options: ModeDefinition[]; min?: number; max?: number; prompt?: string }
-  | { kind: 'search'; zone: CardZone; cardRefs?: { cardUuid: string; zoneRevision: number }[]; excludedNames?: string[]; allAvailable?: boolean; cardTypes?: string[]; subTypes?: string[]; min?: number; max?: number; prompt?: string; ordered?: boolean }
+  | { kind: 'options' | 'ordering'; options: ResolutionOption[]; min?: number; max?: number; prompt?: string }
+  | (CardFilter & {
+      kind: 'search';
+      zone: CardZone;
+      zonePlayer?: RelativePlayer;
+      storedUnderSource?: true;
+      from?: import('./resolution-result.types').CardResultSource & { view?: 'current' };
+      cardRefs?: {
+        cardUuid: string;
+        zoneRevision: number;
+      }[];
+      allAvailable?: boolean;
+      recordSelection?: string;
+      distinctBy?: 'printed_name';
+      filterView?: 'printed';
+      min?: number;
+      max?: number;
+      prompt?: string;
+      ordered?: boolean;
+    })
   | { kind: 'selection'; criteria: TargetingDefinition; prompt?: string }
   | { kind: 'distribution'; total: number; field?: string; prompt?: string };
 
@@ -285,7 +368,7 @@ export interface CombatDeclaration {
   /** Explicit status; optional only for legacy room snapshots. */
   readonly blocked?: boolean;
   readonly uuid: string;
-  readonly attacker: CardInstance;      // declaration snapshot and rules-object reference
-  readonly attackerPower: number;      // declaration-time debug value; damage queries live power
-  readonly blockers: CardInstance[];   // surviving declaration snapshots; blocked status is independent
+  readonly attacker: CardInstance; // declaration snapshot and rules-object reference
+  readonly attackerPower: number; // declaration-time debug value; damage queries live power
+  readonly blockers: CardInstance[]; // surviving declaration snapshots; blocked status is independent
 }

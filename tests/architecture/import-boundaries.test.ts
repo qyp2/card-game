@@ -31,8 +31,9 @@ const graph = buildImportGraph({
 const clientEngineRuntimeExceptions: string[] = [];
 const policy = architecturePolicyViolations(graph, clientEngineRuntimeExceptions);
 const explicitRuntimeContextSources = [
-  'packages/engine/src/library/card-factory.ts',
-  'packages/engine/src/engine/room-factory.ts',
+  'apps/server/src/catalog/card-factory.ts',
+  'apps/server/src/rooms/room-factory.ts',
+  'packages/engine/src/engine/opening-decks.ts',
   'packages/engine/src/engine/game-engine.ts',
   'packages/engine/src/engine/mutation-committer.ts',
   'apps/server/src/rooms/room-runtime.ts',
@@ -95,6 +96,16 @@ describe('TypeScript import graph', () => {
 
     expect(dependencies).toEqual([]);
   });
+
+  it('keeps a reachable match transition independent of shipped cards and application state', () => {
+    const entry = 'packages/engine/src/engine/match-transition.ts';
+    expect(graph.runtime.has(entry)).toBe(true);
+    const reachable = new Set<string>([entry]);
+    for (const source of reachable) {
+      for (const dependency of graph.runtime.get(source) ?? []) reachable.add(dependency);
+    }
+    expect([...reachable].filter(source => source.startsWith('apps/') || /catalog|\/config\/(presets|rules)\//.test(source))).toEqual([]);
+  });
 });
 
 describe('repository architecture policy', () => {
@@ -113,6 +124,8 @@ describe('repository architecture policy', () => {
       all: new Map([
         ['packages/engine/src/engine/rule.ts', new Set(['apps/server/src/index.ts'])],
         ['packages/engine/src/library/parser.ts', new Set(['packages/engine/src/engine/internal.ts'])],
+        ['packages/engine/src/library/invalid.ts', new Set(['packages/engine/src/rules/runtime/costs.ts'])],
+        ['packages/engine/src/rules/schema/invalid.ts', new Set(['packages/engine/src/engine/internal.ts'])],
         ['packages/engine/src/types/room.ts', new Set(['packages/engine/src/config.ts', 'packages/engine/src/config/index.ts'])],
         ['apps/server/src/index.ts', new Set([
           'packages/engine/src/engine/game-engine.ts',
@@ -131,7 +144,11 @@ describe('repository architecture policy', () => {
       runtimeCycles: [['packages/engine/src/engine/self-cycle.ts']],
       appToApp: [],
       packageToApp: ['packages/engine/src/engine/rule.ts -> apps/server/src/index.ts'],
-      cardContentToEngine: ['packages/engine/src/library/parser.ts -> packages/engine/src/engine/internal.ts'],
+      cardContentToEngine: [
+        'packages/engine/src/library/invalid.ts -> packages/engine/src/rules/runtime/costs.ts',
+        'packages/engine/src/library/parser.ts -> packages/engine/src/engine/internal.ts',
+        'packages/engine/src/rules/schema/invalid.ts -> packages/engine/src/engine/internal.ts',
+      ],
       typesToExecutableConfig: ['packages/engine/src/types/room.ts -> packages/engine/src/config.ts', 'packages/engine/src/types/room.ts -> packages/engine/src/config/index.ts'],
       engineToTransport: ['packages/engine/src/engine/rule.ts -> apps/server/src/index.ts'],
       transportToHandlers: ['apps/server/src/index.ts -> packages/engine/src/engine/handlers/concrete.ts'],
@@ -149,7 +166,7 @@ describe('repository architecture policy', () => {
       `Runtime import cycles:\n${JSON.stringify(policy.runtimeCycles, null, 2)}`).toEqual([]);
   });
 
-  it('keeps card content independent of engine implementations', () => {
+  it('keeps card content and schema/compiler modules independent of engine implementations', () => {
     expect(policy.cardContentToEngine,
       `Card-content-to-engine imports:\n${policy.cardContentToEngine.join('\n')}`).toEqual([]);
   });
@@ -211,7 +228,8 @@ describe('Milestone 1 protocol boundary', () => {
       (to.startsWith('packages/engine/') || to.startsWith('apps/') && !to.startsWith('apps/deck-builder/'))
     ).map(to => from + ' -> ' + to));
     expect(edges).toEqual([]);
-    expect(graph.all.get('apps/game-client/components/CardComponent.tsx')).toContain('packages/ui/src/index.ts');
+    expect(graph.all.get('apps/game-client/components/CardComponent.tsx')).toContain('apps/game-client/components/MatchCardFace.tsx');
+    expect(graph.all.get('apps/game-client/components/MatchCardFace.tsx')).toContain('packages/ui/src/index.ts');
     expect(graph.all.get('apps/deck-builder/App.tsx')).toContain('packages/ui/src/index.ts');
   });
   it('keeps the admin application independent of the engine and other applications', () => {

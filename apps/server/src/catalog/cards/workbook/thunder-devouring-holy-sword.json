@@ -1,0 +1,124 @@
+{
+  "schemaVersion": 1,
+  "id": "thunder-devouring-holy-sword",
+  "name": "吞雷聖劍",
+  "manaCost": "{Y}{Y}",
+  "cardTypes": [
+    "Artifact"
+  ],
+  "subTypes": [
+    "Equipment"
+  ],
+  "colors": [
+    "yellow"
+  ],
+  "rulesText": "裝備條件：「上使」僕從。裝備僕從攻擊力+2。① 裝備中；攻擊時：我方玩家生命值恢復3點，抽一張牌。",
+  "attachmentRequirements": {
+    "type": "permanent",
+    "controller": "self",
+    "cardTypes": [
+      "Creature"
+    ],
+    "required": true,
+    "minTargets": 1,
+    "maxTargets": 1,
+    "subTypes": [
+      "上使"
+    ]
+  },
+  "abilities": [
+    {
+      "id": "attach",
+      "type": "activated",
+      "cost": {},
+      "castSpeed": "sorcery",
+      "effect": {
+        "family": "attachments",
+        "operation": "attach",
+        "targeting": {
+          "type": "permanent",
+          "controller": "self",
+          "cardTypes": [
+            "Creature"
+          ],
+          "required": true,
+          "minTargets": 1,
+          "maxTargets": 1,
+          "subTypes": [
+            "上使"
+          ]
+        }
+      }
+    },
+    {
+      "id": "equipped-creature",
+      "type": "static",
+      "rules": [
+        {
+          "id": "equipped-creature-1",
+          "group": "effect",
+          "family": "characteristics",
+          "scope": {
+            "attachedToSource": true
+          },
+          "operation": {
+            "type": "STAT_DELTA",
+            "power": 2
+          }
+        },
+        {
+          "id": "equipped-creature-2",
+          "group": "effect",
+          "family": "characteristics",
+          "scope": {
+            "attachedToSource": true
+          },
+          "operation": {
+            "type": "ABILITY",
+            "add": [
+              {
+                "id": "thunder-devouring-holy-sword-attack",
+                "type": "triggered",
+                "castSpeed": "instant",
+                "triggerCondition": "ON_ATTACK",
+                "trigger": {
+                  "subject": "self",
+                  "listener": {
+                    "kind": "watcher",
+                    "activeZones": [
+                      "battlefield"
+                    ]
+                  }
+                },
+                "effects": [
+                  {
+                    "family": "resources",
+                    "operation": "adjust_life",
+                    "params": {
+                      "amount": 3
+                    },
+                    "targeting": {
+                      "type": "self",
+                      "required": false
+                    }
+                  },
+                  {
+                    "family": "cards",
+                    "operation": "draw",
+                    "params": {
+                      "amount": 1
+                    },
+                    "targeting": {
+                      "type": "self",
+                      "required": false
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

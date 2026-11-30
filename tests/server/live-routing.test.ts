@@ -18,6 +18,7 @@ import { GameLogger } from '@rules/game-logger';
 import { gameConfig, triggerTestSetup, st01aTestSetup, workbookTestSetup, smallMechanicsTestSetup } from '@config';
 import { describeStackObject } from '@rules/action-description';
 import { buildPlayerView } from '@server/projection/view-builder';
+import { optionId } from '@server/projection/choice-view';
 import type { PlayerView, ViewDelta } from '@card-game/protocol';
 import { AuthResponseSchema, type AuthResponse } from '@card-game/protocol';
 import { createGameApplication } from '@server/application';
@@ -32,7 +33,7 @@ describe('actual server routing', { timeout: 15_000 }, () => {
   const clients: Socket[] = [];
   const initialized: GameEngine[] = [];
   const observed = new Map<string, GameEngine>();
-  const committedRpsSnapshots: { roomId: string; before: GameRoom; after: GameRoom; beforeJson: string; afterJson: string }[] = [];
+  const committedStartSnapshots: { roomId: string; before: GameRoom; after: GameRoom; beforeJson: string; afterJson: string }[] = [];
   const roomTimers: ReturnType<typeof setTimeout>[] = [];
   const originalPort = process.env.PORT;
   const originalLogPath = process.env.DELTA_LOG_PATH;
@@ -50,7 +51,7 @@ describe('actual server routing', { timeout: 15_000 }, () => {
       if (context && event.eventId === 'MUTATION_APPLIED' && event.payload.mutation &&
           (event.payload.mutation as { type: string; status?: string }).type === 'SET_STATUS' &&
           (event.payload.mutation as { status?: string }).status === 'playing') {
-        committedRpsSnapshots.push({ roomId: event.roomId, before: context.before, after: context.after,
+        committedStartSnapshots.push({ roomId: event.roomId, before: context.before, after: context.after,
           beforeJson: JSON.stringify(context.before), afterJson: JSON.stringify(context.after) });
       }
       return emit.call(this, event, context);
@@ -62,7 +63,7 @@ describe('actual server routing', { timeout: 15_000 }, () => {
       init.call(this);
     });
     // A call-through observation is the only fixture seam: retain the real
-    // engine used by the real RPS route and edit its authoritative room data.
+    // engine used by the real opening route and edit its authoritative room data.
     const handle = GameEngine.prototype.handleAction;
     vi.spyOn(GameEngine.prototype, 'handleAction').mockImplementation(function (this: GameEngine, ...args) {
       observed.set(this.roomState.roomId, this);
@@ -73,8 +74,7 @@ describe('actual server routing', { timeout: 15_000 }, () => {
     const schedule = globalThis.setTimeout;
     vi.spyOn(globalThis, 'setTimeout').mockImplementation(((callback, ms, ...args) => {
       const timer = schedule(callback, ms, ...args);
-      const stack = new Error().stack ?? '';
-      if (ms === 30_000 && /apps[\\/]server[\\/]src[\\/]rooms[\\/]room-runtime\.ts/.test(stack)) roomTimers.push(timer);
+      if (ms === 30_000 && /apps[\\/]server[\\/]src[\\/]rooms[\\/]room-runtime\.ts/.test(new Error().stack ?? '')) roomTimers.push(timer);
       return timer;
     }) as typeof setTimeout);
     live = createGameApplication({ settings: { ...authConfig, guestRateLimit: { ...authConfig.guestRateLimit, limit: 500 } }, gameplay: () => ({ setup: gameConfig.setup, debugMode: gameConfig.debugMode }) });
@@ -130,9 +130,9 @@ describe('actual server routing', { timeout: 15_000 }, () => {
     }
     const socket = connect(url, { auth: { protocolVersion: 1, token: credential.token, playerId, roomId }, transports: ['websocket'], autoConnect: false, reconnection: false });
     clients.push(socket);
-    const view = { socket, playerId: credential.playerId, room: undefined as PlayerView | undefined, deltas: [] as ViewDelta[], errors: [] as string[], packets: [] as { event: string; data: unknown }[] };
+    const view = { socket, playerId: credential.playerId, room: undefined as PlayerView | undefined, lobbyRps: undefined as {myPick: string | null; opponentReady: boolean} | undefined, deltas: [] as ViewDelta[], errors: [] as string[], packets: [] as { event: string; data: unknown }[] };
     socket.onAny((event, data) => view.packets.push({ event, data }));
-    socket.on('roomSnapshot', ({ room }) => { view.room = room; });
+    socket.on('roomSnapshot', ({ room, lobbyRps }) => { view.room = room; view.lobbyRps = lobbyRps; });
     socket.on('stateDelta', (delta: ViewDelta) => {
       view.deltas.push(delta);
       if (view.room) view.room = applyDeltaChanges(view.room, delta.changes);
@@ -157,16 +157,13 @@ describe('actual server routing', { timeout: 15_000 }, () => {
     if (useFixture) oldEngine.roomState.players[a.playerId].life = 17;
     b.socket.emit('joinRoom', { protocolVersion: 1, roomId });
     await vi.waitFor(() => {
-      expect(a.room?.status).toBe('RPS');
-      expect(b.room?.status).toBe('RPS');
+      expect(a.lobbyRps).toBeDefined();
+      expect(b.lobbyRps).toBeDefined();
     }, { timeout: 2500 });
     expect(a.room!.players[a.playerId].life).toBe(useFixture ? 17 : 20);
-    for (const view of [a, b]) {
-      const pid = view.playerId;
-      const rock = view.room!.players[pid].hand.find(card => card.definitionId === 'rock')!;
-      view.socket.emit('playerAction', { protocolVersion: 1, roomId, actionId: 'rpsPlay', cardUuid: rock.uuid });
-      if (view === a) await vi.waitFor(() => expect(a.room!.rpsState.playedCards[pid]).toBe('rock'), { timeout: 2500 });
-    }
+    a.socket.emit('submitRps', { protocolVersion: 1, roomId, pick: 'rock' });
+    await vi.waitFor(() => expect(a.lobbyRps?.myPick).toBe('rock'), { timeout: 2500 });
+    b.socket.emit('submitRps', { protocolVersion: 1, roomId, pick: 'rock' });
     await vi.waitFor(() => {
       expect(a.room?.status).toBe('playing');
       expect(b.room?.phase).toBe('upkeepStep');
@@ -176,10 +173,10 @@ describe('actual server routing', { timeout: 15_000 }, () => {
       await action({ a, b, roomId } as Match, b, 'pass_priority');
     }
     expect(b.room?.phase).toBe('stateMainPhase');
-    const rpsBatch = committedRpsSnapshots.find(snapshot => snapshot.roomId === roomId)!;
-    expect(rpsBatch).toBeDefined();
-    expect(JSON.stringify(rpsBatch.before)).toBe(rpsBatch.beforeJson);
-    expect(JSON.stringify(rpsBatch.after)).toBe(rpsBatch.afterJson);
+    const startBatch = committedStartSnapshots.find(snapshot => snapshot.roomId === roomId)!;
+    expect(startBatch).toBeDefined();
+    expect(JSON.stringify(startBatch.before)).toBe(startBatch.beforeJson);
+    expect(JSON.stringify(startBatch.after)).toBe(startBatch.afterJson);
     // Fixtures that use development shortcuts choose their mode explicitly.
     if (useFixture) observed.get(roomId)!.roomState.debugMode = 'flow';
     expect(a.room!.activeTurnPlayerId).toBe(a.playerId);
@@ -228,18 +225,23 @@ describe('actual server routing', { timeout: 15_000 }, () => {
       const raw = m.engine.roomState.pendingChoice;
       const dto = buildPlayerView(m.engine.roomState, view === m.a ? m.p1 : m.p2).pendingChoice;
       if (raw && raw.kind !== 'number' && dto && dto.kind !== 'number' && dto.kind !== 'waiting') {
-        const ids = new Map(raw.options.map((option, index) => [option.id, dto.options[index].id]));
+        // The projection may reorder options to hide a library's source order, so
+        // position is not a reliable correspondence. Recompute the handle the
+        // projection would have issued for each raw option instead.
+        const viewerId = view === m.a ? m.p1 : m.p2;
+        const ids = new Map(raw.options.map(option => [option.id, optionId(m.engine.roomState, raw.id, viewerId, option.id)]));
         data = { ...data };
         if (Array.isArray(data.choices)) data.choices = data.choices.map(id => ids.get(id) ?? id);
         if (data.allocations && typeof data.allocations === 'object') data.allocations = Object.fromEntries(Object.entries(data.allocations).map(([id, amount]) => [ids.get(id) ?? id, amount]));
       }
     }
+    const command = `${actionId} from seat ${view === m.a ? 1 : 2} after update ${m.a.deltas.at(-1)?.seq ?? 0}`;
     view.socket.emit('playerAction', { protocolVersion: 1, roomId: m.roomId, actionId, ...data });
     await vi.waitFor(() => {
-      expect(view.errors.slice(errors)).toEqual([]);
-      expect(m.a.deltas.length).toBeGreaterThan(lengths[0]);
-      expect(m.b.deltas.length).toBeGreaterThan(lengths[1]);
-    }, { timeout: waitMs });
+      expect(view.errors.slice(errors), command).toEqual([]);
+      expect(m.a.deltas.length, `${command}: seat 1 received no delta`).toBeGreaterThan(lengths[0]);
+      expect(m.b.deltas.length, `${command}: seat 2 received no delta`).toBeGreaterThan(lengths[1]);
+    }, { timeout: waitMs, interval: 10 });
     for (const receiver of [m.a, m.b]) expect(receiver.room).toEqual(JSON.parse(JSON.stringify(buildPlayerView(observed.get(m.roomId)!.roomState, receiver.room!.viewerId))));
   }
 
@@ -382,7 +384,7 @@ describe('actual server routing', { timeout: 15_000 }, () => {
     const originalSetup = gameConfig.setup;
     gameConfig.setup = workbookTestSetup;
     const m = await match('workbook-play', false).finally(() => { gameConfig.setup = originalSetup; });
-    expect(authoritative(m.a).setup?.developmentDeck).toHaveLength(60);
+    expect(authoritative(m.a).players[m.p1].hand.length + authoritative(m.a).players[m.p1].deck.length).toBe(60);
     const viewFor = (pid: string) => pid === m.p1 ? m.a : m.b;
     async function passBoth() {
       const first = viewFor(m.a.room!.priorityPlayerId!);
@@ -504,7 +506,8 @@ describe('actual server routing', { timeout: 15_000 }, () => {
     const originalSetup = gameConfig.setup;
     gameConfig.setup = st01aTestSetup;
     const m = await match('st01a-play', false).finally(() => { gameConfig.setup = originalSetup; });
-    expect(authoritative(m.a).setup?.developmentDeck).toEqual(st01aTestSetup.developmentDeck);
+    const firstSeat = authoritative(m.a).players[m.p1];
+    expect([...firstSeat.hand, ...firstSeat.deck].map(card => card.blueprint.id).sort()).toEqual([...st01aTestSetup.developmentDeck].sort());
     expect(m.a.room!.players[m.p1].hand.filter(c => c.definitionId === 'musketeer-infantry')[0]).toMatchObject({ power: 4, toughness: 5 });
     const viewFor = (pid: string) => pid === m.p1 ? m.a : m.b;
     // This complete 60-card match retains a much larger history than short fixtures.
@@ -606,7 +609,8 @@ describe('actual server routing', { timeout: 15_000 }, () => {
     gameConfig.setup = triggerTestSetup; gameConfig.logging.appliedEvents = true;
     try {
       const m = await match('probe-play', false);
-      expect(authoritative(m.a).setup?.developmentDeck).toEqual(triggerTestSetup.developmentDeck);
+      const firstSeat = authoritative(m.a).players[m.p1];
+      expect([...firstSeat.hand, ...firstSeat.deck].map(card => card.blueprint.id).sort()).toEqual([...triggerTestSetup.developmentDeck].sort());
       const playerId = (view: Match['a']) => view === m.a ? m.p1 : m.p2;
       const actor = () => m.a.room!.activeTurnPlayerId === m.p1 ? m.a : m.b;
       const viewFor = (id: string) => id === m.p1 ? m.a : m.b;
@@ -965,7 +969,7 @@ describe('actual server routing', { timeout: 15_000 }, () => {
     expect(disposeSpy.mock.contexts.filter(engine => engine === m.oldEngine)).toHaveLength(1);
     emitEnter(m.oldEngine);
     expect(m.oldEngine.mutationCollector).toEqual([]);
-    expect(m.a.room!.rpsState.status).toBe('resolved');
+    expect(m.a.lobbyRps).toBeUndefined();
     expect(m.b.room!.players[m.p1].life).toBe(17);
   });
 
@@ -1131,7 +1135,7 @@ describe('actual server routing', { timeout: 15_000 }, () => {
     expect(publicState(m.a.room!)).toEqual(publicState(m.b.room!));
     const final = structuredClone(publicState(m.a.room!));
     const count = m.a.deltas.length;
-    for (const actionId of ['end_turn', 'resolve_stack', 'pass_priority', 'cast_spell', 'rpsPlay', 'declare_attackers']) {
+    for (const actionId of ['end_turn', 'resolve_stack', 'pass_priority', 'cast_spell', 'declare_attackers']) {
       const rejected = once<{ message: string }>(m.a.socket, 'error');
       m.a.socket.emit('playerAction', { protocolVersion: 1, roomId: m.roomId, actionId });
       expect(await rejected).toMatchObject({ message: 'Game is over', action: actionId, commandId: expect.any(String) });
@@ -1740,7 +1744,9 @@ describe('actual server routing', { timeout: 15_000 }, () => {
     const visitor = await client('visitor');
     const error = once<{ message: string }>(visitor.socket, 'error');
     visitor.socket.emit('playerAction', { protocolVersion: 1, roomId: m.roomId, actionId: 'end_turn', playerId: m.p1 });
-    expect((await error).message).toContain('not in this room');
+    // A socket that never joined is rejected by the seat check before the engine
+    // ever sees the packet, so the message names the seat rather than the player.
+    expect((await error).message).toContain('not seated in that room');
     expect(await visitor.socket.timeout(2500).emitWithAck('getOptions', { protocolVersion: 1, roomId: m.roomId, cardUuid: 'missing', zone: 'hand' })).toMatchObject({ protocolVersion: 1, options: [] });
     expect(await m.a.socket.timeout(2500).emitWithAck('getOptions', null)).toMatchObject({ protocolVersion: 1, options: [] });
     const options = once<{ options: unknown[] }>(m.a.socket, 'optionsForCard');

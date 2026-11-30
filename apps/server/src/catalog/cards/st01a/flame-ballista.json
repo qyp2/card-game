@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "id": "flame-ballista",
+  "name": "烈焰弩炮",
+  "manaCost": "{R}",
+  "cardTypes": [
+    "Artifact"
+  ],
+  "subTypes": [
+    "炎獸"
+  ],
+  "colors": [
+    "red"
+  ],
+  "rulesText": "速，橫置並支付1點炎屬性能量：在對手一張僕從/遺跡上放置1個灼熱指數。（遺跡的灼熱達到其能量總值時破壞。）",
+  "abilities": [
+    {
+      "id": "tap-scorch",
+      "type": "activated",
+      "castSpeed": "instant",
+      "cost": {
+        "tap": true,
+        "mana": {
+          "red": 1
+        }
+      },
+      "effect": {
+        "family": "counters",
+        "operation": "add",
+        "params": {
+          "counterType": "scorch",
+          "amount": 1
+        },
+        "targeting": {
+          "type": "permanent",
+          "controller": "opponent",
+          "anyOf": [
+            { "cardTypes": ["Creature"] },
+            { "cardTypes": ["Artifact"], "not": { "subTypes": ["Equipment"] } }
+          ],
+          "required": true
+        }
+      }
+    }
+  ]
+}

@@ -23,7 +23,8 @@ export type CardType = string;
 /** Open string for extensibility — known subtypes: 'Minion', 'Servant', 'Equipment', 'Dragon' */
 export type CardSubType = string;
 
-export type CardZone = 'library' | 'hand' | 'battlefield' | 'graveyard' | 'exile' | 'stack';
+export const CARD_ZONES = ['library', 'hand', 'battlefield', 'graveyard', 'exile', 'stack', 'hosted'] as const;
+export type CardZone = (typeof CARD_ZONES)[number];
 
 // ============================================================================
 // 2. Trigger Events (for TriggeredAbility)
@@ -40,6 +41,8 @@ export type TriggerEvent =
     | 'ON_DISCARD_FROM_HAND'
     | 'ON_DISCARD_FROM_LIBRARY'
     | 'ON_COUNTER_CHANGED'
+    | 'ON_TAP'
+    | 'BEGIN_DRAW_STEP'
     | 'BEGIN_UPKEEP'
     | 'END_OF_TURN'
     | 'ON_DAMAGE_TAKEN'
@@ -49,7 +52,10 @@ export type TriggerEvent =
     | 'ON_BLOCK'
     | 'COMBAT_DAMAGE'
     | 'ON_SPELL_CAST'
-    | 'ON_ATTACK';
+    | 'ON_ATTACK'
+    | 'ON_EFFECT_TARGETED'
+    | 'ON_KILL'
+    | 'ON_CHARACTERISTICS_CHANGED';
 
 // ============================================================================
 // 3. Ability Architecture (Discriminated Unions)
@@ -59,7 +65,9 @@ export interface ActivatedAbilityBase extends CostRoutes {
     immediate?: boolean;
     /** Ordinary activations default to battlefield; hand must be explicitly admitted. */
     allowedZones?: ('hand' | 'battlefield')[];
+    allowedPhases?: import('./game.state.types').Phase[];
     numericDeclarations?: import('./numeric-value.types').NumericDeclaration[];
+    usage?: import('../rules/schema/contracts').AbilityUsage;
     limitPerTurn?: number;
     modes?: import('./effect.types').ModeDefinition[];
     modeCount?: { min: number; max: number };
@@ -73,7 +81,6 @@ export interface ActivatedAbilityBase extends CostRoutes {
      * `targeting` (self / opponent / permanent / all) and `tags` instead of
      * being hardcoded to target their controller.
      */
-    duration?: string | null;
     castSpeed: ActionSpeed;
 }
 export type ActivatedAbility = ActivatedAbilityBase & (
@@ -81,7 +88,14 @@ export type ActivatedAbility = ActivatedAbilityBase & (
     | { effects: EffectDefinition[]; effect?: never }
 );
 
+/** Discovery policy, independent from the event subject and its cause. */
+export type TriggerListener = import('../rules/schema/contracts').TriggerListener;
+
 export interface TriggerFilter {
+    listener?: TriggerListener;
+    /** Make a separate trigger for each matching battlefield card at the event. */
+    forEach?: import('./card-query.types').CardFilter;
+    cause?: 'self' | 'controller' | 'any';
     condition?: import('./rule.types').RuleCondition;
     subject?: 'self' | 'another' | 'any';
     controller?: 'self' | 'opponent' | 'any';
@@ -93,12 +107,13 @@ export interface TriggeredAbilityBase {
     immediate?: boolean;
     /** Identical ability IDs on this controller's copies produce one trigger for an event. */
     sharedPerEvent?: boolean;
+    usage?: import('../rules/schema/contracts').AbilityUsage;
     limitPerTurn?: number;
     interveningIf?: import('./rule.types').RuleCondition;
     modes?: import('./effect.types').ModeDefinition[];
     modeCount?: { min: number; max: number };
     trigger?: TriggerFilter;
-    /** Normalized card data always has an ID; legacy in-memory trigger fixtures may omit it. */
+    /** Parsed card data always has an ID; direct in-memory trigger fixtures may omit it. */
     readonly id?: string;
     type: 'triggered';
     triggerCondition: TriggerEvent;
@@ -117,6 +132,8 @@ export type CardAbility = ActivatedAbility | TriggeredAbility | import('./contin
 // ============================================================================
 
 export interface CardBlueprint {
+    readonly entersTapped?: boolean;
+    readonly landPlacement?: 'paid';
     readonly numericDeclarations?: import('./numeric-value.types').NumericDeclaration[];
     readonly colors?: ManaColor[];
     readonly modes?: import('./effect.types').ModeDefinition[];
@@ -151,7 +168,20 @@ export type { ContinuousEffect, ContinuousEffectEntry } from './continuous-effec
  * Mutable object state. Effective characteristics are derived by the shared
  * facade; printed blueprints remain immutable. Timestamps order static sources.
  */
+export type CardVisibility = 'public' | 'owner' | 'hidden';
+export interface HostedCardBinding {
+    host: import('./proposed-event.types').ObjectReference;
+    /** Explicit viewer for controller-visible storage. Omit for owner-only visibility. */
+    viewerId?: string;
+}
+
 export interface CardState {
+    /** Present only in the hosted zone. The host reference survives departure. */
+    hostedBy?: HostedCardBinding;
+    /** Base visibility, reset on zone changes; temporary observations are separate grants. */
+    visibility?: CardVisibility;
+    /** The zone to which this stored base value belongs (old snapshots may omit both fields). */
+    visibilityZone?: CardZone;
     /** How this battlefield incarnation entered; cleared when it leaves. */
     summonKind?: 'cast' | 'effect';
     worldTimestamp?: number;
@@ -163,8 +193,11 @@ export interface CardState {
     zoneRevision?: number;
     zone: CardZone;
     ownerId: string;
+    /** Present only while another player holds this card in hand. */
+    handHolderId?: string;
     controllerId: string;
     isTapped: boolean;
+    skipNextUntap?: boolean;
     damageTaken: number;
     /** Actual damage from deathtouch since the previous SBA check. */
     deathtouchDamage?: boolean;

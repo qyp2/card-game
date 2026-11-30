@@ -1,3 +1,4 @@
+import { getCardInZone, moveDestinationPlayer } from '@card-game/engine/engine/zone-transitions';
 // src/server/sync-service.ts
 import type { Server } from 'socket.io';
 import type { GameRoom, PlayerId } from '@card-game/engine/types/game.room.types';
@@ -7,13 +8,14 @@ import type { DeltaChange, StateDelta } from '@card-game/engine/types/delta.type
 import { gameReducer } from '@card-game/engine/engine/game-reducer';
 import type { AppliedEventBatch } from '@card-game/engine/types/game-event.types';
 import { serverLogger } from '@card-game/engine/shared/game-logger';
-import { gameConfig } from '@card-game/engine/config';
+import { gameConfig } from '../config/gameplay';
 import { describeStackObject } from '@card-game/engine/shared/action-description';
 import { battlefieldCardLabel } from '@card-game/engine/shared/card-label';
 import * as fs from 'fs';
 import * as path from 'path';
 import type { ViewDelta } from '@card-game/protocol';
-import { projectViewDelta } from '../projection/delta-projector';
+import { projectViewDelta, projectViewDeltas } from '../projection/delta-projector';
+import { projectDamageImpact } from '../projection/damage-impacts';
 import { canSeeStackSource, canSeeRetainedSource } from '../projection/reveal-policy';
 
 export type { DeltaChange, StateDelta };
@@ -31,6 +33,7 @@ function zonePath(zone: CardZone, playerId?: PlayerId): string {
     case 'hand': return `players.${playerId}.hand`;
     case 'graveyard': return `players.${playerId}.graveyard`;
     case 'exile': return `players.${playerId}.exile`;
+    case 'hosted': return `players.${playerId}.hosted`;
   }
 }
 
@@ -43,6 +46,7 @@ function getZoneArray(room: GameRoom, zone: CardZone, playerId?: PlayerId): any[
     case 'hand': return room.players[playerId!]?.hand ?? [];
     case 'graveyard': return room.players[playerId!]?.graveyard ?? [];
     case 'exile': return room.players[playerId!]?.exile ?? [];
+    case 'hosted': return room.players[playerId!]?.hosted ?? [];
   }
 }
 
@@ -58,7 +62,7 @@ function findInZone(arr: any[], zone: CardZone, cardUuid: string): number {
 }
 
 /** Read a value at a dot/bracket path (e.g. "players.player1.mana.red"). */
-function getAtPath(obj: unknown, path: string): unknown {
+export function getAtPath(obj: unknown, path: string): unknown {
   if (!path) return obj;
   const segments = path.split(/[.[\]]+/).filter(Boolean);
   let current: any = obj;
@@ -70,7 +74,7 @@ function getAtPath(obj: unknown, path: string): unknown {
 }
 
 /** Build the path to a card's state field, searching battlefield then player zones. */
-function cardStatePath(room: GameRoom, cardUuid: string, field: string): string {
+export function cardStatePath(room: GameRoom, cardUuid: string, field: string): string {
   const bfIdx = room.battlefield.findIndex(c => c.uuid === cardUuid);
   if (bfIdx !== -1) return `battlefield[${bfIdx}].state.${field}`;
 
@@ -102,25 +106,27 @@ function moveCardChanges(
   // Remove from source zone
   const fromArr = getZoneArray(oldState, mutation.from, mutation.playerId);
   const fromIdx = findInZone(fromArr, mutation.from, mutation.cardUuid);
-  if (fromIdx !== -1) {
-    changes.push({
-      path: `${zonePath(mutation.from, mutation.playerId)}[${fromIdx}]`,
-      op: 'remove',
-      oldValue: fromArr[fromIdx],
-    });
-  }
+  changes.push({
+    path: `${zonePath(mutation.from, mutation.playerId)}[${fromIdx}]`,
+    op: 'remove',
+    oldValue: fromArr[fromIdx],
+  });
 
-  // The reset card, or its destination spell, is added by the same move.
+  // Destination arrays may belong to a different player than the source.
   {
-    if (mutation.to === 'exile' && oldState.players[mutation.playerId].exile === undefined) {
-      changes.push({ path: `players.${mutation.playerId}.exile`, op: 'add', value: newState.players[mutation.playerId].exile });
+    const source = getCardInZone(oldState, mutation.cardUuid, mutation.playerId, mutation.from);
+    if (!source) return changes;
+    const recipient = moveDestinationPlayer(source, mutation);
+    if (mutation.to === 'exile' && oldState.players[recipient].exile === undefined &&
+      newState.players[recipient].exile !== undefined) {
+      changes.push({ path: `players.${recipient}.exile`, op: 'add', value: newState.players[recipient].exile });
       return changes;
     }
-    const toArr = getZoneArray(newState, mutation.to, mutation.playerId);
+    const toArr = getZoneArray(newState, mutation.to, recipient);
     const toIdx = findInZone(toArr, mutation.to, mutation.cardUuid);
     if (toIdx !== -1) {
       changes.push({
-        path: `${zonePath(mutation.to, mutation.playerId)}[${toIdx}]`,
+        path: `${zonePath(mutation.to, recipient)}[${toIdx}]`,
         op: 'add',
         value: toArr[toIdx],
       });
@@ -152,6 +158,7 @@ function mutationToChanges(mutation: GameMutation, oldState: GameRoom, newState:
 
 function mutationChanges(mutation: GameMutation, oldState: GameRoom, newState: GameRoom): DeltaChange[] {
   switch (mutation.type) {
+    case 'CREATE_TOKEN': return ['battlefield', 'tokenSequence'].map(path => updateChange(path, oldState, newState));
     case 'SHUFFLE_LIBRARY':
     case 'REORDER_LIBRARY': return [updateChange(`players.${mutation.playerId}.deck`, oldState, newState)];
     case 'ADD_REPLACEMENT_EFFECT': return ['replacementEffects', 'replacementSequence'].map(path => updateChange(path, oldState, newState));
@@ -166,16 +173,16 @@ function mutationChanges(mutation: GameMutation, oldState: GameRoom, newState: G
     case 'UNATTACH_CARD': return [updateChange(cardStatePath(newState, mutation.cardUuid, '').replace(/\.$/, ''), oldState, newState)];
     case 'SET_BATTLE_PROTECTOR': return [updateChange(cardStatePath(newState, mutation.cardUuid, 'protectorId'), oldState, newState)];
     case 'CHANGE_LIFE': return [updateChange(`players.${mutation.playerId}.life`, oldState, newState)];
-    case 'ADD_POISON': return [updateChange(`players.${mutation.playerId}.poison`, oldState, newState)];
     case 'SET_FAILED_DRAW': return [updateChange(`players.${mutation.playerId}.failedDraw`, oldState, newState)];
     case 'DRAW_CARDS': return ['deck', 'hand', 'failedDraw'].map(key => updateChange(`players.${mutation.playerId}.${key}`, oldState, newState));
-    case 'MARK_DAMAGE': return [updateChange(cardStatePath(newState, mutation.cardUuid, 'damageTaken'), oldState, newState)];
+    case 'MARK_DAMAGE':
+    case 'RECOVER_MARKED_DAMAGE': return [updateChange(cardStatePath(newState, mutation.cardUuid, 'damageTaken'), oldState, newState)];
     case 'SET_DEATHTOUCH_DAMAGE': return [updateChange(cardStatePath(newState, mutation.cardUuid, 'deathtouchDamage'), oldState, newState)];
     case 'REGENERATE_CARD': return [updateChange(cardStatePath(newState, mutation.cardUuid, '').replace(/\.$/, ''), oldState, newState)];
     case 'DESTROY_CARD':
     case 'SACRIFICE_CARD': {
-      const card = oldState.battlefield.find(c => c.uuid === mutation.cardUuid);
-      return card ? moveCardChanges({ type: 'MOVE_CARD', cardUuid: card.uuid, playerId: card.state.ownerId, from: 'battlefield', to: 'graveyard' }, oldState, newState) : [];
+      const card = oldState.battlefield.find(c => c.uuid === mutation.cardUuid)!;
+      return moveCardChanges({ type: 'MOVE_CARD', cardUuid: card.uuid, playerId: card.state.ownerId, from: 'battlefield', to: 'graveyard' }, oldState, newState);
     }
     case 'APPLY_DAMAGE_BATCH': {
       // Result replacements can create any supported mutation, including moves.
@@ -190,8 +197,9 @@ function mutationChanges(mutation: GameMutation, oldState: GameRoom, newState: G
         });
       }
       const changes: DeltaChange[] = [];
+      /* v8 ignore if -- planned damage results never rewrite the replacement pool */
       if (oldState.replacementEffects !== newState.replacementEffects) changes.push(updateChange('replacementEffects', oldState, newState));
-      for (const [id, player] of Object.entries(newState.players)) for (const key of ['life', 'poison', 'failedDraw'] as const) {
+      for (const [id, player] of Object.entries(newState.players)) for (const key of ['life', 'failedDraw'] as const) {
         if (oldState.players[id][key] !== player[key]) changes.push(updateChange(`players.${id}.${key}`, oldState, newState));
       }
       newState.battlefield.forEach((card, index) => {
@@ -215,8 +223,12 @@ function mutationChanges(mutation: GameMutation, oldState: GameRoom, newState: G
       return [updateChange(`players.${mutation.playerId}.mana`, oldState, newState)];
 
     case 'TAP_CARD':
-    case 'UNTAP_CARD':
-      return [updateChange(cardStatePath(newState, mutation.cardUuid, 'isTapped'), oldState, newState)];
+    case 'UNTAP_CARD': {
+      const orientation = cardStatePath(newState, mutation.cardUuid, 'isTapped');
+      const skip = cardStatePath(newState, mutation.cardUuid, 'skipNextUntap');
+      return [orientation, skip].filter(path => getAtPath(oldState, path) !== getAtPath(newState, path))
+        .map(path => updateChange(path, oldState, newState));
+    }
     case 'SET_SUMMONING_SICKNESS':
       return [updateChange(cardStatePath(newState, mutation.cardUuid, 'summoningSickness'), oldState, newState)];
     case 'SET_ATTACKED_THIS_TURN':
@@ -229,7 +241,7 @@ function mutationChanges(mutation: GameMutation, oldState: GameRoom, newState: G
       const changes: DeltaChange[] = [];
       for (let i = 0; i < newState.battlefield.length; i++) {
         const before = oldState.battlefield[i]?.state.damageTaken ?? 0;
-        const after = newState.battlefield[i].state.damageTaken ?? 0;
+        const after = newState.battlefield[i].state.damageTaken;
         if (before !== after) {
           changes.push(updateChange(`battlefield[${i}].state.damageTaken`, oldState, newState));
         }
@@ -288,7 +300,6 @@ function mutationChanges(mutation: GameMutation, oldState: GameRoom, newState: G
     case 'REMOVE_STACK':
     case 'COUNTER_STACK': {
       const index = oldState.stack.findIndex(object => object.uuid === mutation.stackUuid);
-      if (index === -1 || newState.stack.some(object => object.uuid === mutation.stackUuid)) return [];
       const object = oldState.stack[index];
       if (object.type === 'spell') return moveCardChanges({ type: 'MOVE_CARD', cardUuid: object.source.uuid, playerId: object.source.state.ownerId, from: 'stack', to: 'graveyard' }, oldState, newState);
       return [{ path: `stack[${index}]`, op: 'remove', oldValue: object }];
@@ -302,14 +313,15 @@ function mutationChanges(mutation: GameMutation, oldState: GameRoom, newState: G
       const idx = oldState.stack.length - 1;
       return [{ path: `stack[${idx}]`, op: 'remove', oldValue: oldState.stack[idx] }];
     }
+    case 'RETARGET_STACK':
+      return [updateChange('stack', oldState, newState)];
+
     case 'SET_COUNTERED': {
       const idx = newState.stack.findIndex(so => so.uuid === mutation.stackUuid);
-      if (idx === -1) return [];
       return [updateChange(`stack[${idx}].countered`, oldState, newState)];
     }
     case 'SET_FIZZLED': {
       const idx = newState.stack.findIndex(so => so.uuid === mutation.stackUuid);
-      if (idx === -1) return [];
       return [updateChange(`stack[${idx}].fizzled`, oldState, newState)];
     }
 
@@ -319,8 +331,23 @@ function mutationChanges(mutation: GameMutation, oldState: GameRoom, newState: G
     case 'DECLARE_ATTACKERS':
     case 'ASSIGN_BLOCKERS':
     case 'COMPLETE_BLOCKER_DECLARATION':
-    case 'CLEAR_COMBAT':
-      return [updateChange('combat', oldState, newState), updateChange('combatDeclarations', oldState, newState), ...(mutation.type === 'CLEAR_COMBAT' ? [updateChange('combatDamage', oldState, newState)] : [])];
+      return [updateChange('combat', oldState, newState), updateChange('combatDeclarations', oldState, newState)];
+
+    case 'CLEAR_COMBAT': {
+      const changes = [
+        updateChange('combat', oldState, newState),
+        updateChange('combatDeclarations', oldState, newState),
+        updateChange('combatDamage', oldState, newState),
+      ];
+      if (oldState.continuousEffectPool !== newState.continuousEffectPool)
+        changes.push(updateChange('continuousEffectPool', oldState, newState));
+      if (oldState.replacementEffects !== newState.replacementEffects)
+        changes.push(updateChange('replacementEffects', oldState, newState));
+      return changes;
+    }
+
+    case 'CANCEL_ATTACKER':
+      return [updateChange('combat', oldState, newState)];
 
     case 'SET_PHASE':
       return [updateChange('phase', oldState, newState), ...(oldState.delayedTriggers !== newState.delayedTriggers ? [updateChange('delayedTriggers', oldState, newState)] : [])];
@@ -329,6 +356,8 @@ function mutationChanges(mutation: GameMutation, oldState: GameRoom, newState: G
     case 'SET_ENGINE_STATE':
       return [updateChange('engineState', oldState, newState)];
     case 'SET_PENDING_CHOICE': return [updateChange('pendingChoice', oldState, newState)];
+    case 'RECORD_CARD_OBSERVATION':
+    case 'CLOSE_CARD_OBSERVATIONS': return [updateChange('cardObservations', oldState, newState)];
     case 'SET_PENDING_TRIGGERS': return [updateChange('pendingTriggers', oldState, newState)];
     case 'SET_TRIGGER_QUEUE': return [updateChange('triggerQueue', oldState, newState)];
     case 'ADD_DELAYED_TRIGGER':
@@ -336,6 +365,7 @@ function mutationChanges(mutation: GameMutation, oldState: GameRoom, newState: G
     case 'SET_TURN_HISTORY':
     case 'RECORD_ABILITY_USE':
     case 'RECORD_LAND_PLAY': return [updateChange('turnHistory', oldState, newState)];
+    case 'RECORD_GAME_RULE_USE': return [updateChange('gameRuleUses', oldState, newState)];
     case 'SET_TURN':
       return [updateChange('activeTurnPlayerId', oldState, newState), ...(mutation.advance ? [updateChange('turnNumber', oldState, newState), updateChange('turnHistory', oldState, newState)] : [])];
     case 'SET_PRIORITY':
@@ -343,11 +373,7 @@ function mutationChanges(mutation: GameMutation, oldState: GameRoom, newState: G
     case 'SET_LAST_PASSED':
       return [updateChange('lastPassedPlayerId', oldState, newState)];
 
-    case 'SET_RPS_STATUS':
-      return [updateChange('rpsState.status', oldState, newState)];
-    case 'SET_RPS_PLAYED_CARD':
-      return [updateChange(`rpsState.playedCards.${mutation.playerId}`, oldState, newState)];
-
+    /* v8 ignore next -- exhaustive mutation union: an unknown mutation never reaches this mapper */
     default:
       // New mutations must explicitly define their wire patch mapping.
       const unsupported: never = mutation;
@@ -374,21 +400,27 @@ export class SyncService {
    * Build a StateDelta from ordered mutations replayed through the pure reducer.
    * Each mutation maps to one or more DeltaChanges (MOVE_CARD → remove + add).
    */
-  buildDelta(oldState: GameRoom, mutations: GameMutation[], context: { action: string; playerId: PlayerId; batches?: AppliedEventBatch[] }): StateDelta {
+  buildDelta(oldState: GameRoom, mutations: GameMutation[], context: { action: string; playerId: PlayerId; batches?: AppliedEventBatch[]; viewSeq?: number }): StateDelta {
     let currentState = oldState;
     const changes: DeltaChange[] = [];
 
     for (const mutation of mutations) {
       const newState = gameReducer(currentState, mutation);
       if (newState !== currentState) changes.push(...mutationToChanges(mutation, currentState, newState));
+      if (newState.cardObservations !== currentState.cardObservations &&
+        !['RECORD_CARD_OBSERVATION', 'CLOSE_CARD_OBSERVATIONS'].includes(mutation.type)) {
+        changes.push(updateChange('cardObservations', currentState, newState));
+      }
       if (newState.effectTimestamp !== currentState.effectTimestamp) changes.push(updateChange('effectTimestamp', currentState, newState));
       if (newState.effectSequence !== currentState.effectSequence) changes.push(updateChange('effectSequence', currentState, newState));
       currentState = newState;
     }
 
+    const seq = context.viewSeq ?? this.nextSeq(currentState.roomId);
+    if (context.viewSeq !== undefined) this.restoreSeq(currentState.roomId, seq);
     const delta: StateDelta = {
       roomId: currentState.roomId,
-      seq: this.nextSeq(currentState.roomId),
+      seq,
       timestamp: Date.now(),
       action: context.action,
       playerId: context.playerId,
@@ -401,7 +433,7 @@ export class SyncService {
   }
 
   /**
-   * Build a synthetic snapshot delta (e.g. initial RPS hands after room setup).
+   * Build a synthetic snapshot delta for a room.
    * The caller supplies the changes; seq/timestamp are assigned here.
    */
   snapshot(room: GameRoom, changes: DeltaChange[]): StateDelta {
@@ -416,15 +448,29 @@ export class SyncService {
 
   /** Project both states through the same audience policy used by snapshots. */
   filterForPlayer(delta: StateDelta, playerId: PlayerId, room: GameRoom): ViewDelta {
+    const before = this.sourceStates.get(delta);
+    return this.addPlayerEvents(projectViewDelta(before, room, playerId, delta), delta, before, room);
+  }
+
+  private addPlayerEvents(projected: ViewDelta, delta: StateDelta, before: GameRoom | undefined, room: GameRoom): ViewDelta {
+    const playerId = projected.viewerId;
     const notifications: NonNullable<ViewDelta['notifications']> = [];
+    const impacts: NonNullable<ViewDelta['impacts']> = [];
     for (const event of delta.batches?.flatMap(batch => batch.events) ?? []) {
+      if (event.eventId === 'DAMAGE_DEALT' && impacts.length < 12) {
+        const impact = projectDamageImpact(event, before, room, playerId);
+        if (impact) impacts.push(impact);
+      }
       if (event.eventId === 'ACTION_RESOLVED') notifications.push({ eventId: event.eventId, eventUuid: event.eventUuid,
         summary: 'Resolved immediately: ' + (canSeeStackSource(room, playerId, event.payload.stackObj) ? describeStackObject(room, event.payload.stackObj, playerId, event.payload.effects) : 'Hidden source') });
       if (event.eventId === 'CARD_REVEALED') notifications.push({ eventId: event.eventId, eventUuid: event.eventUuid,
         summary: 'Revealed: ' + event.payload.revealedCard.blueprint.name + ' · source: ' + (canSeeRetainedSource(room, playerId, event.payload.sourceInfo.card) ? battlefieldCardLabel(room, event.payload.sourceInfo.card) : 'Hidden source') });
     }
-    return projectViewDelta(this.sourceStates.get(delta), room, playerId, { seq: delta.seq, timestamp: delta.timestamp,
-      action: delta.action, playerId: delta.playerId, commandId: delta.commandId, notifications });
+    return {
+      ...projected,
+      ...(notifications.length ? { notifications } : {}),
+      ...(impacts.length ? { impacts } : {}),
+    };
   }
 
   /**
@@ -440,9 +486,10 @@ export class SyncService {
    * Emit per-player filtered deltas, then log the unfiltered delta to JSONL.
    */
   broadcast(delta: StateDelta, room: GameRoom, resolveSocketId: (playerId: PlayerId) => string): void {
-    for (const pid of [room.player1Id, room.player2Id]) {
-      if (!pid) continue;
-      this.emit(pid, this.filterForPlayer(delta, pid, room), resolveSocketId);
+    const before = this.sourceStates.get(delta);
+    const viewers = [room.player1Id, room.player2Id].filter((id): id is PlayerId => Boolean(id));
+    for (const projected of projectViewDeltas(before, room, viewers, delta)) {
+      this.emit(projected.viewerId, this.addPlayerEvents(projected, delta, before, room), resolveSocketId);
     }
     this.appendToLog(delta);
     if (gameConfig.logging.actions) serverLogger.info('delta:published', 'State sent to players', {
@@ -493,6 +540,8 @@ export class SyncService {
     this.sequences.set(roomId, next);
     return next;
   }
+
+  restoreSeq(roomId: string, seq: number): void { this.sequences.set(roomId, seq); }
 
   currentSeq(roomId: string): number { return this.sequences.get(roomId) ?? 0; }
 }

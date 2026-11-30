@@ -1,0 +1,251 @@
+{
+  "schemaVersion": 1,
+  "id": "trigger-probe",
+  "name": "Trigger Probe",
+  "manaCost": "{R}",
+  "cardTypes": [
+    "Creature"
+  ],
+  "subTypes": [
+    "Test"
+  ],
+  "power": 3,
+  "toughness": 5,
+  "rulesText": "TEST CARD. Spell instructions: draw 1, then gain 1 life. Entry/block: gain 1. Attack: target opponent loses 1. Death: draw 1. Another creature you control enters: gain 1; dies: draw 1. Cast another creature: gain 1. Draw: gain 1. {R}: destroy target creature. No Aura or ability-resolved trigger support implied.",
+  "onCastEffects": [
+    {
+      "family": "cards",
+      "operation": "draw",
+      "params": {
+        "amount": 1
+      },
+      "targeting": {
+        "type": "self",
+        "required": false
+      }
+    },
+    {
+      "family": "resources",
+      "operation": "adjust_life",
+      "params": {
+        "amount": 1
+      },
+      "targeting": {
+        "type": "self",
+        "required": false
+      }
+    }
+  ],
+  "abilities": [
+    {
+      "id": "probe-entry",
+      "type": "triggered",
+      "triggerCondition": "ON_ENTER_BATTLEFIELD",
+      "trigger": {
+        "subject": "self",
+        "listener": {
+          "kind": "watcher",
+          "activeZones": [
+            "battlefield"
+          ]
+        }
+      },
+      "effect": {
+        "family": "resources",
+        "operation": "adjust_life",
+        "params": {
+          "amount": 1
+        }
+      }
+    },
+    {
+      "id": "probe-attack",
+      "type": "triggered",
+      "triggerCondition": "ON_ATTACK",
+      "trigger": {
+        "subject": "self",
+        "listener": {
+          "kind": "watcher",
+          "activeZones": [
+            "battlefield"
+          ]
+        }
+      },
+      "effect": {
+        "family": "resources",
+        "operation": "adjust_life",
+        "params": {
+          "amount": -1
+        },
+        "targeting": {
+          "type": "player",
+          "controller": "opponent",
+          "required": true,
+          "minTargets": 1,
+          "maxTargets": 1
+        }
+      }
+    },
+    {
+      "id": "probe-block",
+      "type": "triggered",
+      "triggerCondition": "ON_BLOCK",
+      "trigger": {
+        "subject": "self",
+        "listener": {
+          "kind": "watcher",
+          "activeZones": [
+            "battlefield"
+          ]
+        }
+      },
+      "effect": {
+        "family": "resources",
+        "operation": "adjust_life",
+        "params": {
+          "amount": 1
+        }
+      }
+    },
+    {
+      "id": "probe-death",
+      "type": "triggered",
+      "triggerCondition": "ON_DIE",
+      "trigger": {
+        "subject": "self",
+        "listener": {
+          "kind": "watcher",
+          "activeZones": [
+            "battlefield"
+          ]
+        }
+      },
+      "effect": {
+        "family": "cards",
+        "operation": "draw",
+        "params": {
+          "amount": 1
+        }
+      }
+    },
+    {
+      "id": "probe-other-cast",
+      "type": "triggered",
+      "triggerCondition": "ON_SPELL_CAST",
+      "trigger": {
+        "subject": "another",
+        "controller": "self",
+        "cardTypes": [
+          "Creature"
+        ],
+        "listener": {
+          "kind": "watcher",
+          "activeZones": [
+            "battlefield"
+          ]
+        }
+      },
+      "effect": {
+        "family": "resources",
+        "operation": "adjust_life",
+        "params": {
+          "amount": 1
+        }
+      }
+    },
+    {
+      "id": "probe-other-entry",
+      "type": "triggered",
+      "triggerCondition": "ON_ENTER_BATTLEFIELD",
+      "trigger": {
+        "subject": "another",
+        "controller": "self",
+        "cardTypes": [
+          "Creature"
+        ],
+        "listener": {
+          "kind": "watcher",
+          "activeZones": [
+            "battlefield"
+          ]
+        }
+      },
+      "effect": {
+        "family": "resources",
+        "operation": "adjust_life",
+        "params": {
+          "amount": 1
+        }
+      }
+    },
+    {
+      "id": "probe-other-death",
+      "type": "triggered",
+      "triggerCondition": "ON_DIE",
+      "trigger": {
+        "subject": "another",
+        "controller": "self",
+        "cardTypes": [
+          "Creature"
+        ],
+        "listener": {
+          "kind": "watcher",
+          "activeZones": [
+            "battlefield"
+          ]
+        }
+      },
+      "effect": {
+        "family": "cards",
+        "operation": "draw",
+        "params": {
+          "amount": 1
+        }
+      }
+    },
+    {
+      "id": "probe-draw",
+      "type": "triggered",
+      "triggerCondition": "ON_DRAW",
+      "trigger": {
+        "controller": "self",
+        "listener": {
+          "kind": "watcher",
+          "activeZones": [
+            "battlefield"
+          ]
+        }
+      },
+      "effect": {
+        "family": "resources",
+        "operation": "adjust_life",
+        "params": {
+          "amount": 1
+        }
+      }
+    },
+    {
+      "id": "probe-destroy",
+      "type": "activated",
+      "cost": {
+        "mana": {
+          "red": 1
+        }
+      },
+      "effect": {
+        "family": "cards",
+        "operation": "destroy",
+        "params": {},
+        "targeting": {
+          "type": "permanent",
+          "cardTypes": [
+            "Creature"
+          ],
+          "required": true,
+          "minTargets": 1,
+          "maxTargets": 1
+        }
+      }
+    }
+  ]
+}

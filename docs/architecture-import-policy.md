@@ -52,9 +52,9 @@ external-module import-equals forms.
    `mutation-committer.ts`, and `room-runtime.ts`) cannot import `uuid` or call `Math.random`
    directly. UUID and random capabilities enter through `packages/engine/src/shared/runtime-context.ts`, which is
    the only production default owner protected by this focused check.
-7. Card content under `packages/engine/src/library/**` cannot import `packages/engine/src/engine/**`, including type-only imports.
+7. Card content under `packages/engine/src/library/**` and pure contracts under `packages/engine/src/rules/schema/**` cannot import `packages/engine/src/engine/**` or `packages/engine/src/rules/runtime/**`, including type-only imports.
    Content normalization and catalog construction may depend on stable contracts in `packages/engine/src/types/**`
-   and `packages/engine/src/shared/**`; engine rules may consume the library's public content APIs.
+   and `packages/engine/src/shared/**`, plus the pure `rules/schema/**` and `rules/operation-stage.ts` contract/compiler modules; engine rules may consume the library's public content APIs. `rules/runtime/**` contains engine-dependent evaluators and is not a library dependency.
 8. Type declarations under `packages/engine/src/types/**` cannot import executable `packages/engine/src/config.ts` or `packages/engine/src/config/**`, including
    type-only imports. Serializable configuration contracts belong in `packages/engine/src/types/**`; runtime
    defaults, validation, and snapshot construction remain in `packages/engine/src/config/`, with `config.ts` as a compatibility entry.
@@ -85,3 +85,5 @@ The test does not ban every cross-directory import or require a speculative pack
 TypeScript compilation, behavior tests, and architecture review remain responsible for broader
 correctness. A new rule belongs here only after the repository demonstrates a stable ownership
 boundary worth preserving.
+
+Milestone 7 keeps scenario editor/API implementations in admin/server. Shared UI owns presentation only; engine-free protocol owns scenario/deck editor data helpers. The engine scenario setup accepts plain data, imports no server/admin/protocol runtime, and never reads tests/fixtures. Public apps may claim an assigned lab seat, but do not import scenario administration code. Existing import-graph gates continue to enforce these edges.

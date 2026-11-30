@@ -5,6 +5,7 @@ import http from './http.json';
 import storage from './storage.json';
 import rooms from './rooms.json';
 import logging from './logging.json';
+import lab from './lab.json';
 import navigation from './navigation.json';
 import viteNavigation from './navigation.vite.json';
 import development from './profiles/development.json';
@@ -15,6 +16,7 @@ export type { AuthConfig, ServerConfig } from './schema';
 
 export class ConfigurationError extends Error {}
 const checkedAuth = AuthConfigSchema.safeParse(auth);
+/* v8 ignore next -- unreachable: auth.json is a checked-in static asset that satisfies AuthConfigSchema, so this fail-closed guard cannot fire without editing that asset. */
 if (!checkedAuth.success) throw new ConfigurationError('Invalid configuration: auth defaults');
 export const authConfig = checkedAuth.data;
 export const storageDefaults = Object.freeze(storage);
@@ -41,7 +43,7 @@ function booleanSetting(name: string, value: string | undefined): boolean | unde
 export function loadServerConfig(environment: NodeJS.ProcessEnv = process.env, override?: unknown): ServerConfig {
   const profile = environment.NODE_ENV ?? 'development';
   if (!Object.prototype.hasOwnProperty.call(profiles, profile)) throw new ConfigurationError('Invalid configuration: NODE_ENV');
-  let value: unknown = { profile, auth, http, storage, rooms, logging, navigation: profile === 'production' ? { ...navigation, instanceId: 'live-game', purpose: 'live', label: 'Live game', home: '/home', play: '/play', decks: '/deck-builder/', admin: null } : navigation, ...profiles[profile as keyof typeof profiles] };
+  let value: unknown = { profile, auth, http, storage, rooms, logging, lab, navigation: profile === 'production' ? { ...navigation, instanceId: 'live-game', purpose: 'live', label: 'Live game', home: '/home', play: '/play', decks: '/deck-builder/', admin: null } : navigation, ...profiles[profile as keyof typeof profiles] };
   const frontendMode = environment.FRONTEND_MODE ?? 'built';
   if (!['built', 'vite'].includes(frontendMode) || profile === 'production' && frontendMode === 'vite') throw new ConfigurationError('Invalid configuration: FRONTEND_MODE');
   if (frontendMode === 'vite') value = mergeConfig(value, { navigation: viteNavigation });
@@ -53,7 +55,10 @@ export function loadServerConfig(environment: NodeJS.ProcessEnv = process.env, o
   }
   if (override !== undefined) value = mergeConfig(value, override);
   const overrides: Record<string, unknown> = {};
-  if (environment.PORT !== undefined) overrides.http = { port: Number(environment.PORT) };
+  const httpOverrides: Record<string, unknown> = {};
+  if (environment.PORT !== undefined) httpOverrides.port = Number(environment.PORT);
+  if (environment.HOST !== undefined) httpOverrides.host = environment.HOST;
+  if (Object.keys(httpOverrides).length) overrides.http = httpOverrides;
   if (environment.DATABASE_PATH !== undefined) overrides.storage = { databasePath: environment.DATABASE_PATH };
   const paths = { ...(environment.DELTA_LOG_PATH !== undefined ? { deltaPath: environment.DELTA_LOG_PATH } : {}), ...(environment.ADMIN_AUDIT_PATH ? { auditPath: environment.ADMIN_AUDIT_PATH } : {}) };
   if (Object.keys(paths).length) overrides.logging = paths;

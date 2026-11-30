@@ -17,11 +17,12 @@ export type ManaPool = Record<ManaColor, number>;
 export interface PlayerState {
     readonly id: string;
     life: number;
-    poison?: number;
     failedDraw?: boolean;
     mana: ManaPool;
     deck: CardInstance[];
     hand: CardInstance[];
     graveyard: CardInstance[];
     exile?: CardInstance[];
+    /** Stored under permanents, indexed in their physical owners' zones. */
+    hosted?: CardInstance[];
 }

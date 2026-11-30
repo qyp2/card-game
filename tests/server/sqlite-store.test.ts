@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { SqliteStore } from '@server/stores/sqlite-store';
+import { buildCatalog } from '@server/catalog/catalog';
+import { loadStarterDecks } from '@server/decks/starter-decks';
 import { migrate, migrations } from '@server/stores/migrations';
 import { backupDatabase } from '@server/stores/backup';
 import { AuthService } from '@server/auth/service';
@@ -14,7 +16,7 @@ import { hashPassword } from '@server/auth/password';
 import type { AccountRecord } from '@server/auth/account-store';
 import { tokenDigest } from '@server/auth/session';
 import type { DeckInput } from '@card-game/protocol';
-import { createRoom } from '@engine/room-factory';
+import { createRoom } from '@server/rooms/room-factory';
 
 const requireServer = createRequire(resolve('apps/server/package.json'));
 const Database = requireServer('better-sqlite3') as typeof import('better-sqlite3');
@@ -69,7 +71,7 @@ describe('SQLite persistence and atomic auth', () => {
   it('does not leave an account or revoke a valid login when session insertion fails', async () => {
     const store = open(), rooms = new InMemoryStore(store, store), auth = new AuthService(store, rooms, authConfig); await auth.ready;
     const session = await auth.register({ username: 'alice', password });
-    const guest = auth.guest(); rooms.saveRoom(createRoom('waiting', guest.playerId));
+    const guest = auth.guest(); rooms.saveRoom(createRoom('waiting', guest.playerId).room);
     auth.claimSeat(auth.sessions.validate(guest.token)!, 'waiting', guest.playerId);
     const revoked = vi.fn(); auth.sessions.onRevoke(revoked);
     vi.spyOn(store, 'saveSession').mockImplementation(() => { throw new Error('Simulated disk failure'); });
@@ -95,11 +97,34 @@ describe('SQLite persistence and atomic auth', () => {
     const db = new Database(':memory:');
     try {
       migrate(db); migrate(db);
-      expect(() => migrate(db, [...migrations, { version: 4, sql: 'CREATE TABLE partial_write (id TEXT); INSERT INTO missing VALUES (1);' }])).toThrow();
+      expect(() => migrate(db, [...migrations, { version: migrations.length + 1, sql: 'CREATE TABLE partial_write (id TEXT); INSERT INTO missing VALUES (1);' }])).toThrow();
       expect(db.prepare("SELECT name FROM sqlite_master WHERE name='partial_write'").get()).toBeUndefined();
-      expect(db.prepare('SELECT version FROM schema_migrations').all()).toEqual([{ version: 1 }, { version: 2 }, { version: 3 }]);
+      expect(db.prepare('SELECT version FROM schema_migrations').all()).toEqual(migrations.map(({version})=>({version})));
       db.prepare('INSERT INTO schema_migrations VALUES (99,0)').run(); expect(() => migrate(db)).toThrow('Unsupported');
     } finally { db.close(); }
+  });
+
+  it('preserves pre-upgrade decks and grants starters only when a new player is inserted', () => {
+    const oldPlayer = { id: randomUUID(), username: 'alice' };
+    const savedId = randomUUID();
+    const previous = new Database(filename);
+    try {
+      migrate(previous, migrations.slice(0, -1));
+      previous.prepare('INSERT INTO accounts VALUES (?,?,?,?,?,?)').run(oldPlayer.id, oldPlayer.username, 'player', 'stored-hash', 0, 100);
+      previous.prepare('INSERT INTO decks VALUES (?,?,?,?,?,?)').run(savedId, oldPlayer.id, input.name, input.format, 100, 100);
+      previous.prepare('INSERT INTO deck_cards VALUES (?,?,?,?)').run(savedId, input.cards[0]!.cardId, 60, 0);
+    } finally { previous.close(); }
+
+    const store = new SqliteStore(filename, undefined, undefined, false, loadStarterDecks(buildCatalog()));
+    stores.push(store);
+    expect(store.listDecks(oldPlayer.id, 0, 10).decks).toEqual([{ ...input, id: savedId, createdAt: 100, updatedAt: 100 }]);
+    expect(store.countCustomDecks(oldPlayer.id)).toBe(1);
+
+    const newPlayer: AccountRecord = { id: randomUUID(), username: 'bob', role: 'player', disabled: false, passwordHash: 'stored-hash', createdAt: 200 };
+    expect(store.insertAccount(newPlayer)).toBe(true);
+    expect(store.insertAccount(newPlayer)).toBe(false);
+    expect(store.listDecks(newPlayer.id, 0, 10).total).toBe(2);
+    expect(store.countCustomDecks(newPlayer.id)).toBe(0);
   });
 
   it('persists browser families and child credentials and revokes the whole family after reopen', async () => {

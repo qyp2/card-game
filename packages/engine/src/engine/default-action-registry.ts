@@ -9,10 +9,13 @@ import { passPriorityHandler } from './handlers/pass-priority-handler';
 import { playCardHandler } from './handlers/play-card-handler';
 import { playLandHandler } from './handlers/play-land-handler';
 import { resolveStackHandler } from './handlers/resolve-stack-handler';
-import { rpsPlayHandler } from './handlers/rps-play-handler';
 import { tapForManaHandler } from './handlers/tap-for-mana-handler';
 
-const DEFAULT_ACTION_HANDLERS: Record<Exclude<ActionId, typeof ACTION_IDS.choose>, ActionHandler> = {
+/**
+ * The handler bound to each action id. `choose` is excluded because it is
+ * resolved by the choice service rather than an action handler.
+ */
+const DEFAULT_ACTION_HANDLERS: Record<Exclude<ActionId, typeof ACTION_IDS.choose | typeof ACTION_IDS.concede>, ActionHandler> = {
   [ACTION_IDS.castSpell]: playCardHandler,
   [ACTION_IDS.playLand]: playLandHandler,
   [ACTION_IDS.activateAbility]: activateAbilityHandler,
@@ -23,8 +26,8 @@ const DEFAULT_ACTION_HANDLERS: Record<Exclude<ActionId, typeof ACTION_IDS.choose
   [ACTION_IDS.endTurn]: endTurnHandler,
   [ACTION_IDS.passPriority]: passPriorityHandler,
   [ACTION_IDS.resolveStack]: resolveStackHandler,
-  [ACTION_IDS.rpsPlay]: rpsPlayHandler,
 };
 
+/** Build a registry pre-populated with every built-in action handler. */
 export const createDefaultActionRegistry = (): ActionRegistry =>
   new ActionRegistry(DEFAULT_ACTION_HANDLERS);

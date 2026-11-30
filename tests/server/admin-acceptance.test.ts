@@ -33,7 +33,7 @@ describe('Milestone 4 authenticated administration', () => {
   }
   it('requires admin scope/current role on every route and exposes only approved account/config fields', async () => {
     const game = await login('operator', 'game'), admin = await login('operator');
-    const created = app.runtime.createRoom('test-socket', 'seat');
+    const created = app.runtime.createRoom('test-socket', 'seat', Array(60).fill('land-red'));
     for (const path of ['/api/admin/me', '/api/admin/rooms', '/api/admin/rooms/' + created.roomId, '/api/admin/accounts', '/api/admin/config', '/api/admin/deltas']) {
       expect((await request(path)).status).toBe(401); expect((await request(path, game.token)).status).toBe(403); expect((await request(path, admin.token)).status).toBe(200);
     }
@@ -71,6 +71,7 @@ describe('Milestone 4 authenticated administration', () => {
     const registered = AuthResponseSchema.parse(await (await request('/api/auth/register', undefined, { protocolVersion: 1, username: 'deckowner', password })).json());
     const body = { protocolVersion: 1, deck: { name: 'Configured quota', format: 'standard', cards: [{ cardId: 'land-red', quantity: 60 }] } };
     expect((await request('/api/decks', registered.token, body)).status).toBe(201); expect((await request('/api/decks', registered.token, body)).status).toBe(409);
+    expect((await (await request('/api/decks', registered.token)).json()).total).toBe(3);
     expect((await (await request('/api/cards')).json()).limit).toBe(1);
   });
   it('keeps the account and its sessions active when durable audit insertion fails', async () => {
